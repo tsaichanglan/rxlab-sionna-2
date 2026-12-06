@@ -1,0 +1,35 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "rxlab"
+version = "0.1.0"
+description = "Unified framework for 5G NR PUSCH neural and classical receivers (Sionna 2 / PyTorch)"
+requires-python = ">=3.10,<3.14"
+license = { file = "LICENSE.txt" }
+dependencies = [
+    "sionna==2.2.0",
+    "torch>=2.5",
+    "numpy>=1.26",
+    "h5py",            # reading the TF .h5 weights once (rxlab weights convert)
+    "omegaconf>=2.3",
+    "pandas",
+    "pyarrow",
+    "matplotlib",
+    "pyyaml",
+]
+
+[project.scripts]
+rxlab = "rxlab.cli:main"
+
+[project.optional-dependencies]
+aerial = ["clickhouse-connect", "cupy-cuda12x"]   # real-data evaluation (Data Lake + pyAerial)
+dev = ["pytest"]
+
+[tool.setuptools.packages.find]
+include = ["rxlab*"]
+
+[tool.setuptools.package-data]
+"rxlab.plot" = ["styles.yaml"]
+"rxlab._torch.models" = ["*.json"]

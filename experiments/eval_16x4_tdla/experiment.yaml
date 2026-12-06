@@ -1,0 +1,78 @@
+# Port of legacy/mdx_alan/eval_16x4_tdla: 16 rx antennas, 1-4 UEs, NTDLlow
+# TDL-A at 34 m/s, 273 PRB, MCS 9/14/19. Figure layout as bler_16x4_tdla.png
+# there: rows = MCS, columns = number of UEs.
+name: eval_16x4_tdla
+description: MDX vs NRX vs classical baselines, 16x4 TDL-A, 273 PRB, 1-4 UEs
+repo: rxlab
+
+eval:                               # legacy evaluate.py flags of run_*.sh
+  channel_type_eval: NTDLlow
+  tdl_models: [A]
+  max_ut_velocity_eval: 34.0
+  n_size_bwp_eval: 273
+  batch_size_eval: 15
+  batch_size_eval_small: 3
+mcs_index: [9, 14, 19]
+
+receivers:
+  baseline_lslin_lmmse:
+    config: baselines_16x4.cfg
+    eval: {batch_size_eval: 30}     # run_baselines_16x4.sh
+    sweep: {stop: {max_mc_iter: 1000}}
+  baseline_lmmse_kbest:             # needs the covariance matrices of this config
+    config: baselines_16x4.cfg
+  baseline_perf_csi_kbest:
+    config: baselines_16x4.cfg
+  mdx:                              # MDX trained on 4x2, weights via transfer_weights_path
+    config: mdx_res_blocks2_var_mcs_it1_ext_eval16x4.cfg
+  # NRX: one single-MCS model per MCS (run_mdx_nrx_mcs{0,1,2}.sh)
+  nrx_mcs9:  {key: nrx, preset: nrx, config: nrx_large_16x4_4qam.cfg,  mcs_index: [9],
+              sweep: {mcs_arr_eval_idx: [0]}}
+  nrx_mcs14: {key: nrx, preset: nrx, config: nrx_large_16x4.cfg,       mcs_index: [14],
+              sweep: {mcs_arr_eval_idx: [0]}}
+  nrx_mcs19: {key: nrx, preset: nrx, config: nrx_large_16x4_64qam.cfg, mcs_index: [19],
+              sweep: {mcs_arr_eval_idx: [0]}}
+
+sweep:
+  num_tx: [1, 2, 3, 4]
+  mcs_arr_eval_idx: [0, 1, 2]
+  snr_db: {start: -12, stop: 10, step: 0.5}
+  stop: {max_mc_iter: 2000, num_target_block_errors: 500, target_bler: 1.0e-4}
+seed: 42
+
+imports:                            # the Sionna 0.18 curves of the legacy study
+  - {file: ../../legacy/mdx_alan/eval_16x4_tdla/baselines_16x4_results}
+  - {file: ../../legacy/mdx_alan/eval_16x4_tdla/mdx_res_blocks2_var_mcs_it1_ext_eval16x4_mcs0_results, keep: [Model Driven Receiver]}
+  - {file: ../../legacy/mdx_alan/eval_16x4_tdla/mdx_res_blocks2_var_mcs_it1_ext_eval16x4_mcs1_results, keep: [Model Driven Receiver]}
+  - {file: ../../legacy/mdx_alan/eval_16x4_tdla/mdx_res_blocks2_var_mcs_it1_ext_eval16x4_mcs2_results, keep: [Model Driven Receiver]}
+  - {file: ../../legacy/mdx_alan/eval_16x4_tdla/nrx_large_16x4_4qam_results,  mcs_index: [9]}
+  - {file: ../../legacy/mdx_alan/eval_16x4_tdla/nrx_large_16x4_results,       mcs_index: [14]}
+  - {file: ../../legacy/mdx_alan/eval_16x4_tdla/nrx_large_16x4_64qam_results, mcs_index: [19]}
+  - {file: ../../legacy/mdx_alan/eval_16x4_tdla/mdx_var_mcs_BSL_LMMSE_16x4_mcs0_results}
+  - {file: ../../legacy/mdx_alan/eval_16x4_tdla/mdx_var_mcs_BSL_LMMSE_16x4_mcs1_results}
+  - {file: ../../legacy/mdx_alan/eval_16x4_tdla/mdx_var_mcs_BSL_LMMSE_16x4_mcs2_results}
+  # Perfect CSI + K-best was run in pieces; mcs0g3 (a re-run of 1 UE) is left out
+  - {file: ../../legacy/mdx_alan/eval_16x4_tdla/baselines_16x4_mcs0_results}
+  - {file: ../../legacy/mdx_alan/eval_16x4_tdla/baselines_16x4_mcs0__results}
+  - {file: ../../legacy/mdx_alan/eval_16x4_tdla/baselines_16x4_mcs1_results}
+  - {file: ../../legacy/mdx_alan/eval_16x4_tdla/baselines_16x4_mcs1__results}
+  - {file: ../../legacy/mdx_alan/eval_16x4_tdla/baselines_16x4_mcs1s_results}
+  - {file: ../../legacy/mdx_alan/eval_16x4_tdla/baselines_16x4_mcs2_results}
+
+figures:                            # limits as in bler_16x4_tdla.png
+  - name: bler_16x4_tdla
+    metric: bler
+    row: mcs
+    facet: num_tx
+    ylim: [3.0e-4, 1.2]
+    xlim: [[-10.5, -2.5], [-10, -2], [-9.5, -1.5], [-9, -1],
+           [-8.5, 0.5], [-8, 0], [-7.5, 0.5], [-7, 1],
+           [-6.5, 1.5], [-6, 2], [-5.5, 2.5], [-5, 3]]
+  - name: ber_16x4_tdla
+    metric: ber
+    row: mcs
+    facet: num_tx
+    ylim: [1.0e-6, 0.3]
+    xlim: [[-10.5, -2.5], [-10, -2], [-9.5, -1.5], [-9, -1],
+           [-8.5, 0.5], [-8, 0], [-7.5, 0.5], [-7, 1],
+           [-6.5, 1.5], [-6, 2], [-5.5, 2.5], [-5, 3]]

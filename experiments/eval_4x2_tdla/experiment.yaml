@@ -1,0 +1,47 @@
+# Port of legacy/mdx_alan/eval_4x2_tdla: 4 rx antennas, 2 UEs, NTDLlow TDL-A at
+# 56 m/s, 273 PRB, MCS 9/14/19 (MCS array index 0/1/2).
+name: eval_4x2_tdla
+description: MDX vs NRX vs classical baselines, 4x2 TDL-A, 273 PRB
+repo: rxlab
+
+eval:                               # legacy evaluate.py flags of run_*.sh
+  channel_type_eval: NTDLlow
+  tdl_models: [A]
+  max_ut_velocity_eval: 56.0
+  n_size_bwp_eval: 273
+  batch_size_eval: 30
+  batch_size_eval_small: 3
+mcs_index: [9, 14, 19]              # mcs_index of the configs, by mcs_arr_eval_idx
+
+receivers:
+  baseline_lslin_lmmse:    {config: baselines_4x2.cfg}
+  baseline_lmmse_kbest:    {config: baselines_4x2.cfg}     # needs the covariance matrices
+  baseline_perf_csi_kbest: {config: baselines_4x2.cfg}
+  mdx:                     {config: mdx_res_blocks2_var_mcs_it1_ext.cfg}
+  nrx:                     {config: nrx_large_var_mcs_64qam_masking.cfg}
+
+sweep:                              # as run_*.sh
+  num_tx: [2]
+  mcs_arr_eval_idx: [0, 1, 2]
+  snr_db: {start: -12, stop: 15, step: 1}
+  stop: {max_mc_iter: 2000, num_target_block_errors: 500, target_bler: 1.0e-4}
+seed: 42
+
+imports:                            # the Sionna 0.18 curves of the legacy study
+  - {file: ../../legacy/mdx_alan/eval_4x2_tdla/baselines_4x2_tdla_results}
+  - {file: ../../legacy/mdx_alan/eval_4x2_tdla/mdx_res_blocks2_var_mcs_it1_ext_tdla_results}
+  - {file: ../../legacy/mdx_alan/eval_4x2_tdla/nrx_large_var_mcs_64qam_masking_tdla_results}
+
+figures:                            # limits as in eval_4x2_tdla_prb273.ipynb
+  - name: bler_4x2_tdla
+    metric: bler
+    facet: mcs_arr_eval_idx
+    num_tx: 2
+    xlim: [[-4, 8], [-2, 9], [0, 11.5]]
+    ylim: [7.0e-4, 1.1]
+  - name: ber_4x2_tdla
+    metric: ber
+    facet: mcs_arr_eval_idx
+    num_tx: 2
+    xlim: [[-4, 8], [-2, 9], [0, 11.5]]
+    ylim: [1.0e-6, 0.3]

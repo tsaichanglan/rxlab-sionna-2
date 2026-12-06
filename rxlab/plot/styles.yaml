@@ -1,0 +1,17 @@
+# Display label, colour, marker and line style per receiver_key (design 3.9).
+# Results are keyed by receiver_key; labels live only here.
+# Colours are those of the legacy mdx_alan eval notebooks (COLORMAP), so new
+# figures look like the published ones. Every receiver also has its own marker,
+# so curves stay distinguishable without colour.
+baseline_lslin_lmmse:      {label: "LS/lin + LMMSE",           color: "#814B9D", marker: o, linestyle: "-"}
+baseline_lslin_kbest:      {label: "LS/lin + K-best",          color: "#814B9D", marker: o, linestyle: "--"}
+baseline_lmmse_lmmse:      {label: "LMMSE + LMMSE",            color: "#214B9D", marker: "^", linestyle: "-"}
+baseline_lmmse_kbest:      {label: "LMMSE + K-best",           color: "#214B9D", marker: "^", linestyle: "--"}
+baseline_perf_csi_kbest:   {label: "Perfect CSI + K-best",     color: "#76B900", marker: "x", linestyle: "--"}
+baseline_perf_csi_lmmse:   {label: "Perfect CSI + LMMSE",      color: "#5C5C5C", marker: "+", linestyle: ":"}
+baseline_multistage_lmmse: {label: "MultiStage + LMMSE",       color: "#7c4848", marker: D, linestyle: "-"}
+baseline_ara_lmmse:        {label: "ARA + LMMSE",              color: "#78A2EB", marker: P, linestyle: "-"}
+baseline_cnn_lmmse:        {label: "CNN + LMMSE",              color: "#e48aa7", marker: X, linestyle: "-"}
+mdx:                       {label: "MDX",                      color: "#ff1397", marker: s, linestyle: "-"}
+nrx:                       {label: "NRX",                      color: "#F3BD00", marker: v, linestyle: "-"}
+_default:                  {color: "#5C5C5C", marker: ".", linestyle: "-"}

@@ -1,0 +1,17 @@
+__pycache__/
+*.pyc
+*.egg-info/
+.ipynb_checkpoints/
+logs/
+.claude/settings.local.json
+
+# Not part of rxlab (kept only in the original mdx_alan repo)
+legacy/mdx_alan/cuphy_oampnet/
+
+# Measurement data: CAEZ license restricts redistribution
+/data/
+legacy/**/data/
+*.tfrecord
+
+# experiment run logs (results/*.parquet and figs/ are committed)
+experiments/*/results/logs/
