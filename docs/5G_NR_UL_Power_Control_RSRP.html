@@ -1,0 +1,448 @@
+<!doctype html><html lang="zh-Hant"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>5G NR Uplink Power Control — RSRP Analysis</title><style>body{font-family:system-ui,"Microsoft JhengHei",sans-serif;color:#203044;max-width:1000px;margin:40px auto;padding:0 24px;line-height:1.75}h1{color:#123c60;border-bottom:3px solid #287b91;padding-bottom:12px}h2{color:#17556e;margin-top:2em}table{border-collapse:collapse;width:100%;margin:18px 0}td,th{border:1px solid #cbd5df;padding:8px 12px;text-align:left}th{background:#e8f1f5}tr:nth-child(even){background:#f7f9fb}pre{background:#edf2f6;padding:18px;overflow:auto}code{font-family:monospace}blockquote{border-left:4px solid #287b91;padding-left:15px}svg{max-width:100%;height:auto} .flow{display:flex;flex-wrap:wrap;gap:10px;align-items:center}.flow span{background:#e8f1f5;border:1px solid #9bbacb;padding:12px;border-radius:6px} @media print{body{margin:0;max-width:none}h2{break-after:avoid}table,pre{break-inside:avoid}}</style><script>window.MathJax={tex:{inlineMath:[['$','$']],displayMath:[['$$','$$']]}};</script><script defer src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-chtml.js"></script></head><body><h1 id="g-nr-uplink-power-controlrsrp-差異原因與分析">5G NR Uplink Power
+Control：RSRP 差異原因與分析</h1>
+<p>即使設定 target power 與 uplink power control，仍可能觀察到 −93 至
+−80 dBm 的 13 dB 差距。以下為可能原因與 controlled
+experiments，並非已確認的 Aerial 實作行為。</p>
+<h2 id="fractional-path-loss-compensation">1. Fractional path loss
+compensation</h2>
+<p>依 3GPP TS 38.213 §7.1.1，簡化 PUSCH power control：</p>
+<p><span
+class="math display">\[P_{PUSCH}=\min\{P_{CMAX},P_0+10\log_{10}(2^\mu
+M_{RB})+\alpha PL+\Delta_{TF}+f\}\]</span></p>
+<table>
+<thead>
+<tr class="header">
+<th>Parameter</th>
+<th>說明</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>PCMAX</td>
+<td>UE 最大允許發射功率</td>
+</tr>
+<tr class="even">
+<td>P0</td>
+<td>Open-loop target parameter</td>
+</tr>
+<tr class="odd">
+<td>MRB</td>
+<td>Allocated PRBs</td>
+</tr>
+<tr class="even">
+<td>μ</td>
+<td>Numerology</td>
+</tr>
+<tr class="odd">
+<td>α</td>
+<td>Path loss compensation factor</td>
+</tr>
+<tr class="even">
+<td>PL</td>
+<td>UE 估計 DL path loss</td>
+</tr>
+<tr class="odd">
+<td>ΔTF</td>
+<td>Transport format adjustment</td>
+</tr>
+<tr class="even">
+<td>f</td>
+<td>Closed-loop TPC adjustment</td>
+</tr>
+</tbody>
+</table>
+<p>未達最大功率、UL/DL path loss 相同時：</p>
+<p><span
+class="math display">\[P_{Rx,PRB}=P_0+10\log_{10}(2^\mu)-(1-\alpha)PL+\Delta_{TF}+f\]</span></p>
+<table>
+<thead>
+<tr class="header">
+<th style="text-align: right;">Path loss difference</th>
+<th style="text-align: right;">α=0.6</th>
+<th style="text-align: right;">α=0.7</th>
+<th style="text-align: right;">α=0.8</th>
+<th style="text-align: right;">α=0.9</th>
+<th style="text-align: right;">α=1</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td style="text-align: right;">20 dB</td>
+<td style="text-align: right;">8</td>
+<td style="text-align: right;">6</td>
+<td style="text-align: right;">4</td>
+<td style="text-align: right;">2</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr class="even">
+<td style="text-align: right;">30 dB</td>
+<td style="text-align: right;">12</td>
+<td style="text-align: right;">9</td>
+<td style="text-align: right;">6</td>
+<td style="text-align: right;">3</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr class="odd">
+<td style="text-align: right;">40 dB</td>
+<td style="text-align: right;">16</td>
+<td style="text-align: right;">12</td>
+<td style="text-align: right;">8</td>
+<td style="text-align: right;">4</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr class="even">
+<td style="text-align: right;">50 dB</td>
+<td style="text-align: right;">20</td>
+<td style="text-align: right;">15</td>
+<td style="text-align: right;">10</td>
+<td style="text-align: right;">5</td>
+<td style="text-align: right;">0</td>
+</tr>
+</tbody>
+</table>
+<p>只有 α=1 才完整補償估計 path loss。</p>
+<h2 id="ue-maximum-transmit-power">2. UE maximum transmit power</h2>
+<p>假設 P0=−90 dBm、α=1、30 kHz SCS、100 PRBs、PCMAX=23
+dBm、TPC=0、ΔTF=0。實際 PCMAX 可能受 MPR、A-MPR 限制。</p>
+<p><span
+class="math display">\[P_{Tx,required}=-90+23.01+PL\]</span></p>
+<table>
+<thead>
+<tr class="header">
+<th></th>
+<th style="text-align: right;">UE 1</th>
+<th style="text-align: right;">UE 2</th>
+<th style="text-align: right;">UE 3</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>Path loss</td>
+<td style="text-align: right;">80</td>
+<td style="text-align: right;">90</td>
+<td style="text-align: right;">103 dB</td>
+</tr>
+<tr class="even">
+<td>Required Tx</td>
+<td style="text-align: right;">13</td>
+<td style="text-align: right;">23</td>
+<td style="text-align: right;">36 dBm</td>
+</tr>
+<tr class="odd">
+<td>Actual Tx</td>
+<td style="text-align: right;">13</td>
+<td style="text-align: right;">23</td>
+<td style="text-align: right;">23 dBm</td>
+</tr>
+<tr class="even">
+<td>Total Rx</td>
+<td style="text-align: right;">−67</td>
+<td style="text-align: right;">−67</td>
+<td style="text-align: right;">−80 dBm</td>
+</tr>
+<tr class="odd">
+<td>Target deviation</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">−13 dB</td>
+</tr>
+</tbody>
+</table>
+<svg viewBox="0 0 600 230" xmlns="http://www.w3.org/2000/svg">
+<path d="M60 20V190H570" stroke="#64748b" fill="none"/><path d="M60 45H315L570 175" stroke="#287b91" stroke-width="3" fill="none"/><path d="M315 20V190" stroke="#999" stroke-dasharray="5 5"/><text x="10" y="48" font-size="13">−67</text><text x="10" y="178" font-size="13">−87</text><text x="60" y="210">70</text><text x="300" y="210">90</text><text x="540" y="210">110</text><text x="340" y="40" font-size="13">Power
+limited</text><text x="100" y="35" font-size="13">Target
+reached</text><text x="220" y="228" font-size="13">Path loss (dB)</text>
+</svg>
+<p>理論 total Rx power 曲線，非 per-RE RSRP。</p>
+<h3 id="prb-allocation">PRB allocation</h3>
+<p>UE 已達 23 dBm 且均勻分配功率時：</p>
+<table>
+<thead>
+<tr class="header">
+<th style="text-align: right;">PRBs</th>
+<th style="text-align: right;">Tx power / RE (dBm)</th>
+<th style="text-align: right;">Relative (dB)</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td style="text-align: right;">10</td>
+<td style="text-align: right;">2.21</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr class="even">
+<td style="text-align: right;">25</td>
+<td style="text-align: right;">−1.77</td>
+<td style="text-align: right;">−3.98</td>
+</tr>
+<tr class="odd">
+<td style="text-align: right;">50</td>
+<td style="text-align: right;">−4.78</td>
+<td style="text-align: right;">−6.99</td>
+</tr>
+<tr class="even">
+<td style="text-align: right;">100</td>
+<td style="text-align: right;">−7.79</td>
+<td style="text-align: right;">−10</td>
+</tr>
+<tr class="odd">
+<td style="text-align: right;">273</td>
+<td style="text-align: right;">−12.15</td>
+<td style="text-align: right;">−14.36</td>
+</tr>
+</tbody>
+</table>
+<p>檢查 PHR：低 RSRP、PHR 接近零或負值、大 PRB allocation 可能表示 power
+limitation。</p>
+<h2 id="closed-loop-target-不一定是-rsrp">3. Closed-loop target 不一定是
+RSRP</h2>
+<p>P0 是 open-loop parameter，target received power 與 target SINR
+是不同控制目標。TPC command 生成通常為 vendor-specific。</p>
+<p><span
+class="math display">\[SINR=P_{signal}/(P_{noise}+P_{interference})\]</span></p>
+<table>
+<thead>
+<tr class="header">
+<th></th>
+<th style="text-align: right;">UE 1</th>
+<th style="text-align: right;">UE 2</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>RSRP</td>
+<td style="text-align: right;">−93</td>
+<td style="text-align: right;">−80 dBm</td>
+</tr>
+<tr class="even">
+<td>Equivalent noise + interference</td>
+<td style="text-align: right;">−113</td>
+<td style="text-align: right;">−100 dBm</td>
+</tr>
+<tr class="odd">
+<td>SINR</td>
+<td style="text-align: right;">20</td>
+<td style="text-align: right;">20 dB</td>
+</tr>
+</tbody>
+</table>
+<p>假設相同量測定義與頻寬，兩 UE 可達相同 SINR 但 RSRP 差 13 dB。另檢查
+TPC update rate、delay、accumulation、deadband、MCS/rank dependent
+target、command 是否正確接收。</p>
+<h2 id="dl-path-loss-與-ul-path-loss-mismatch">4. DL path loss 與 UL
+path loss mismatch</h2>
+<p><span
+class="math display">\[PL_{DL}=P_{RS,configured}-RSRP_{DL}\]</span>
+<span class="math display">\[P_{Rx,UL}=P_{Tx,UE}-PL_{UL},\qquad \Delta
+PL=PL_{DL}-PL_{UL}\]</span></p>
+<div class="flow">
+<span>DL SSB / CSI-RS beam</span> → <span>UE path loss estimate</span> →
+<span>UL PUSCH / DMRS</span> → <span>RU Rx beam</span>
+</div>
+<p>TDD propagation reciprocity 不代表 effective DL/UL gain 相同。SSB
+beam、UL Rx beamforming、UE Tx/Rx antenna gain、RU
+calibration、reference RS power、不同 path loss reference
+RS、量測時間差皆可能影響。</p>
+<h2 id="instantaneous-fading">5. Instantaneous fading</h2>
+<p><span
+class="math display">\[|H_u[k,t]|^2=\rho_u|G_u[k,t]|^2\]</span></p>
+<p>Power control 主要補償大尺度變化，無法消除所有瞬時頻率與空間
+fading。若 16Rx、多 DMRS RE、多 slots 平均後仍相差 13
+dB，優先懷疑配置、power limitation、beam gain 或量測定義。</p>
+<h2 id="aerial-rsrp-calculation">6. Aerial RSRP calculation</h2>
+<p>若 reported RSRP 採 layer sum：</p>
+<p><span
+class="math display">\[P_{RSRP,sum}=\sum_{\ell=1}^{L}P_\ell,\qquad
+\Delta P=10\log_{10}L\]</span></p>
+<table>
+<thead>
+<tr class="header">
+<th style="text-align: right;">Layers</th>
+<th style="text-align: right;">Equal per-layer power 下的差異</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td style="text-align: right;">1</td>
+<td style="text-align: right;">0 dB</td>
+</tr>
+<tr class="even">
+<td style="text-align: right;">2</td>
+<td style="text-align: right;">3.01 dB</td>
+</tr>
+<tr class="odd">
+<td style="text-align: right;">4</td>
+<td style="text-align: right;">6.02 dB</td>
+</tr>
+<tr class="even">
+<td style="text-align: right;">8</td>
+<td style="text-align: right;">9.03 dB</td>
+</tr>
+</tbody>
+</table>
+<p>固定 total Tx power 時，增加 layers 不必然提高 summed
+RSRP。須確認實際 Aerial 版本的量測定義。</p>
+<table>
+<thead>
+<tr class="header">
+<th>Measurement point</th>
+<th>影響因素</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>RU RF input</td>
+<td>真實 RF power</td>
+</tr>
+<tr class="even">
+<td>RU digital IQ</td>
+<td>AGC、digital gain</td>
+</tr>
+<tr class="odd">
+<td>DU frequency-domain IQ</td>
+<td>FFT scaling、compression</td>
+</tr>
+<tr class="even">
+<td>DMRS LS</td>
+<td>DMRS normalization</td>
+</tr>
+<tr class="odd">
+<td>Post-beamforming</td>
+<td>Beam gain</td>
+</tr>
+<tr class="even">
+<td>UE-level RSRP</td>
+<td>Antenna/layer aggregation</td>
+</tr>
+</tbody>
+</table>
+<h2 id="root-cause-analysis">7. Root-cause analysis</h2>
+<table>
+<thead>
+<tr class="header">
+<th>Priority</th>
+<th>檢查</th>
+<th>判斷</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>P0</td>
+<td>α</td>
+<td>是否為 1</td>
+</tr>
+<tr class="even">
+<td>P0</td>
+<td>PHR</td>
+<td>是否 power limited</td>
+</tr>
+<tr class="odd">
+<td>P0</td>
+<td>Target definition</td>
+<td>P0、RSRP 或 SINR</td>
+</tr>
+<tr class="even">
+<td>P0</td>
+<td>RSRP definition</td>
+<td>Per-layer、sum、per-RE 或 total</td>
+</tr>
+<tr class="odd">
+<td>P0</td>
+<td>PRBs</td>
+<td>RSRP 是否隨 PRBs 增加下降</td>
+</tr>
+<tr class="even">
+<td>P1</td>
+<td>TPC</td>
+<td>是否持續要求增功率</td>
+</tr>
+<tr class="odd">
+<td>P1</td>
+<td>DL path loss</td>
+<td>與 UL RSRP 相關性</td>
+</tr>
+<tr class="even">
+<td>P1</td>
+<td>Rank、RU gain</td>
+<td>Layer aggregation、digital scaling</td>
+</tr>
+<tr class="odd">
+<td>P2</td>
+<td>Fading</td>
+<td>長時間平均是否縮小差距</td>
+</tr>
+</tbody>
+</table>
+<h3 id="controlled-experiments">Controlled experiments</h3>
+<ol type="1">
+<li>固定 UE 位置、MCS、rank、P0、α，改變 PRBs
+10、25、50、100、200、273。未 power-limited 時 per-RE RSRP
+理想上不變；若已達上限，相對下降 0、3.98、6.99、10、13.01、14.36
+dB。</li>
+<li>固定 PRBs，以 attenuator 每次增加 5 dB；未飽和時 RSRP 下降斜率約
+1−α，飽和後約 1。同步記錄 PHR/TPC。</li>
+<li>固定 RF 條件，比較 1-layer、2-layer 的 reported RSRP、per-layer LS
+RMS、UE Tx power。</li>
+<li>固定 RF 條件，P0 調整 −6、−3、0、+3、+6 dB；未飽和且 TPC
+固定時，RSRP 應近似 1:1 變化。</li>
+</ol>
+<h2 id="simulation-power-control-model">8. Simulation power control
+model</h2>
+<div class="flow">
+<span>Location / path loss / fading</span> → <span>Open-loop P0, α,
+PRBs</span> → <span>Closed-loop TPC</span> → <span>PCMAX / MPR /
+PHR</span> → <span>IQ + noise + interference</span> → <span>RU/DU AGC /
+FFT / LS</span> → <span>Neural CE training</span>
+</div>
+<p>應使 RSRP distribution 自然反映 path loss、PRBs、power saturation
+與通道品質，而非讓 RSRP 和 SNR 任意獨立變動。</p>
+<h2 id="結論">9. 結論</h2>
+<table>
+<thead>
+<tr class="header">
+<th>現象</th>
+<th>可能原因</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>UE 越遠 RSRP 越低</td>
+<td>Fractional compensation</td>
+</tr>
+<tr class="even">
+<td>UE 越遠 PHR 越低</td>
+<td>Power limitation</td>
+</tr>
+<tr class="odd">
+<td>PRBs 越多 RSRP 越低</td>
+<td>Power-limited PSD reduction</td>
+</tr>
+<tr class="even">
+<td>RSRP 不同但 SINR 接近</td>
+<td>SINR-based control</td>
+</tr>
+<tr class="odd">
+<td>2-layer 高約 3 dB</td>
+<td>等 per-layer power 的 layer sum</td>
+</tr>
+<tr class="even">
+<td>同 UE 隨 slot 變動</td>
+<td>Fading、TPC delay、scheduler</td>
+</tr>
+<tr class="odd">
+<td>RF power 接近但 LS RMS 差異大</td>
+<td>Digital scaling</td>
+</tr>
+</tbody>
+</table>
+<p>需確認五個參數：P0 / target power、α、closed-loop target
+SINR、PHR、PUSCH allocated PRBs。若 α=1 且 PHR 充足，應進一步檢查
+TPC、DL/UL mismatch、RSRP definition。</p>
+<h2 id="references">References</h2>
+<ul>
+<li><a href="https://www.3gpp.org/dynareport/38213.htm">3GPP TS 38.213
+§7.1.1 — PUSCH Power Control</a></li>
+<li><a href="https://www.3gpp.org/dynareport/38321.htm">3GPP TS 38.321 —
+Power Headroom Reporting</a></li>
+</ul>
+</body></html>

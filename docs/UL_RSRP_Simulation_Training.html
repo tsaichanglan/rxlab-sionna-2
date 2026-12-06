@@ -1,0 +1,345 @@
+<!doctype html><html lang="zh-Hant"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>UL RSRP Variation — Simulation & Training</title><style>body{font-family:system-ui,"Microsoft JhengHei",sans-serif;color:#203044;max-width:1000px;margin:40px auto;padding:0 24px;line-height:1.75}h1{color:#123c60;border-bottom:3px solid #287b91;padding-bottom:12px}h2{color:#17556e;margin-top:2em}table{border-collapse:collapse;width:100%;margin:18px 0}td,th{border:1px solid #cbd5df;padding:8px 12px;text-align:left}th{background:#e8f1f5}tr:nth-child(even){background:#f7f9fb}pre{background:#edf2f6;padding:18px;overflow:auto}code{font-family:monospace}blockquote{border-left:4px solid #287b91;padding-left:15px}svg{max-width:100%;height:auto} .flow{display:flex;flex-wrap:wrap;gap:10px;align-items:center}.flow span{background:#e8f1f5;border:1px solid #9bbacb;padding:12px;border-radius:6px} @media print{body{margin:0;max-width:none}h2{break-after:avoid}table,pre{break-inside:avoid}}</style><script>window.MathJax={tex:{inlineMath:[['$','$']],displayMath:[['$$','$$']]}};</script><script defer src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-chtml.js"></script></head><body><h1 id="ul-rsrp-variationsimulation-neural-receiver-training">UL RSRP
+Variation：Simulation &amp; Neural Receiver Training</h1>
+<p>5G NR uplink 實測 RSRP −93 至 −80 dBm；以 Aerial LS + Wiener + LMMSE
+為 baseline。以下為工程設計及驗證建議，非已驗證的模型增益。</p>
+<h2 id="rsrp-與-input-scaling">1. RSRP 與 input scaling</h2>
+<p>13 dB 對應 19.95 倍功率、4.47 倍 IQ amplitude。取參考功率 −86.5
+dBm：</p>
+<p><span
+class="math display">\[a=10^{(P_{RSRP}-P_{ref})/20}\]</span></p>
+<table>
+<thead>
+<tr class="header">
+<th style="text-align: right;">RSRP (dBm)</th>
+<th style="text-align: right;">Relative power</th>
+<th style="text-align: right;">Relative amplitude</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td style="text-align: right;">−93</td>
+<td style="text-align: right;">0.224</td>
+<td style="text-align: right;">0.473</td>
+</tr>
+<tr class="even">
+<td style="text-align: right;">−91</td>
+<td style="text-align: right;">0.355</td>
+<td style="text-align: right;">0.596</td>
+</tr>
+<tr class="odd">
+<td style="text-align: right;">−89</td>
+<td style="text-align: right;">0.562</td>
+<td style="text-align: right;">0.750</td>
+</tr>
+<tr class="even">
+<td style="text-align: right;">−86.5</td>
+<td style="text-align: right;">1</td>
+<td style="text-align: right;">1</td>
+</tr>
+<tr class="odd">
+<td style="text-align: right;">−84</td>
+<td style="text-align: right;">1.778</td>
+<td style="text-align: right;">1.334</td>
+</tr>
+<tr class="even">
+<td style="text-align: right;">−82</td>
+<td style="text-align: right;">2.818</td>
+<td style="text-align: right;">1.679</td>
+</tr>
+<tr class="odd">
+<td style="text-align: right;">−80</td>
+<td style="text-align: right;">4.467</td>
+<td style="text-align: right;">2.113</td>
+</tr>
+</tbody>
+</table>
+<p>相同 NMSE 下，強 UE 的 raw MSE 貢獻約為弱 UE 的 20 倍。RSRP
+差異不一定等於 NN tensor 差異，須確認 RU AGC、FFT scaling、IQ
+compression、DMRS scaling。</p>
+<h2 id="simulation區分-physical-scaling-與-digital-scaling">2.
+Simulation：區分 physical scaling 與 digital scaling</h2>
+<p>Physical scaling：<span class="math inline">\(H=aG\)</span>，<span
+class="math inline">\(Y=aGX+N\)</span>，其中 <span
+class="math inline">\(E[|G|^2]=1\)</span>。固定 noise 時，<span
+class="math inline">\(\gamma=a^2P_X/\sigma_n^2\)</span>。</p>
+<p>Digital scaling：<span
+class="math inline">\(Y&#39;=bY\)</span>、<span
+class="math inline">\(H&#39;=bH\)</span>、<span
+class="math inline">\(N&#39;=bN\)</span>、<span
+class="math inline">\(\sigma_n&#39;^2=b^2\sigma_n^2\)</span>，SNR
+不變。</p>
+<table>
+<thead>
+<tr class="header">
+<th></th>
+<th>Physical</th>
+<th>Digital</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>Signal amplitude</td>
+<td>改變</td>
+<td>改變</td>
+</tr>
+<tr class="even">
+<td>Noise amplitude</td>
+<td>固定（假設）</td>
+<td>同比例改變</td>
+</tr>
+<tr class="odd">
+<td>SNR</td>
+<td>改變</td>
+<td>不變</td>
+</tr>
+<tr class="even">
+<td>NMSE / BLER</td>
+<td>可能改變</td>
+<td>理想情況不變</td>
+</tr>
+<tr class="odd">
+<td>目的</td>
+<td>模擬 UE 遠近</td>
+<td>模擬數值尺度</td>
+</tr>
+</tbody>
+</table>
+<h2 id="training-distribution">3. Training distribution</h2>
+<table>
+<thead>
+<tr class="header">
+<th>Parameter</th>
+<th>建議初始值</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>Core RSRP</td>
+<td>−93 至 −80 dBm，70%</td>
+</tr>
+<tr class="even">
+<td>Lower extension</td>
+<td>−100 至 −93 dBm，20%</td>
+</tr>
+<tr class="odd">
+<td>Upper extension</td>
+<td>−80 至 −75 dBm，10%</td>
+</tr>
+<tr class="even">
+<td>Reference</td>
+<td>−86.5 dBm</td>
+</tr>
+<tr class="odd">
+<td>Extended amplitude</td>
+<td>0.211–3.758</td>
+</tr>
+<tr class="even">
+<td>Sampling</td>
+<td>Uniform in dB，後續以實測 histogram 取代</td>
+</tr>
+</tbody>
+</table>
+<div class="flow">
+<span>CDL / TDL / UMi</span> → <span>RSRP sampling</span> →
+<span>Physical scaling</span> → <span>IQ + noise</span> → <span>Digital
+gain</span> → <span>LS + ground truth</span>
+</div>
+<h2 id="python-pytorch-simulation">4. Python / PyTorch simulation</h2>
+<div class="sourceCode" id="cb1"><pre
+class="sourceCode python"><code class="sourceCode python"><span id="cb1-1"><a href="#cb1-1" aria-hidden="true" tabindex="-1"></a><span class="im">import</span> torch</span>
+<span id="cb1-2"><a href="#cb1-2" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb1-3"><a href="#cb1-3" aria-hidden="true" tabindex="-1"></a><span class="kw">def</span> generate_scaled_channel(h_norm, noise_var,</span>
+<span id="cb1-4"><a href="#cb1-4" aria-hidden="true" tabindex="-1"></a>                            rsrp_min<span class="op">=-</span><span class="fl">93.</span>, rsrp_max<span class="op">=-</span><span class="fl">80.</span>,</span>
+<span id="cb1-5"><a href="#cb1-5" aria-hidden="true" tabindex="-1"></a>                            rsrp_ref<span class="op">=-</span><span class="fl">86.5</span>):</span>
+<span id="cb1-6"><a href="#cb1-6" aria-hidden="true" tabindex="-1"></a>    B <span class="op">=</span> h_norm.shape[<span class="dv">0</span>]</span>
+<span id="cb1-7"><a href="#cb1-7" aria-hidden="true" tabindex="-1"></a>    rsrp <span class="op">=</span> torch.empty(B, device<span class="op">=</span>h_norm.device).uniform_(rsrp_min, rsrp_max)</span>
+<span id="cb1-8"><a href="#cb1-8" aria-hidden="true" tabindex="-1"></a>    a <span class="op">=</span> <span class="fl">10.0</span> <span class="op">**</span> ((rsrp <span class="op">-</span> rsrp_ref) <span class="op">/</span> <span class="fl">20.0</span>)</span>
+<span id="cb1-9"><a href="#cb1-9" aria-hidden="true" tabindex="-1"></a>    a <span class="op">=</span> a.reshape([B] <span class="op">+</span> [<span class="dv">1</span>] <span class="op">*</span> (h_norm.ndim <span class="op">-</span> <span class="dv">1</span>))</span>
+<span id="cb1-10"><a href="#cb1-10" aria-hidden="true" tabindex="-1"></a>    <span class="cf">return</span> a <span class="op">*</span> h_norm, noise_var, rsrp</span>
+<span id="cb1-11"><a href="#cb1-11" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb1-12"><a href="#cb1-12" aria-hidden="true" tabindex="-1"></a><span class="kw">def</span> digital_gain_augmentation(y, h, noise_var):</span>
+<span id="cb1-13"><a href="#cb1-13" aria-hidden="true" tabindex="-1"></a>    B <span class="op">=</span> y.shape[<span class="dv">0</span>]</span>
+<span id="cb1-14"><a href="#cb1-14" aria-hidden="true" tabindex="-1"></a>    gain_db <span class="op">=</span> torch.empty(B, device<span class="op">=</span>y.device).uniform_(<span class="op">-</span><span class="fl">10.</span>, <span class="fl">10.</span>)</span>
+<span id="cb1-15"><a href="#cb1-15" aria-hidden="true" tabindex="-1"></a>    b <span class="op">=</span> <span class="fl">10.0</span> <span class="op">**</span> (gain_db <span class="op">/</span> <span class="fl">20.0</span>)</span>
+<span id="cb1-16"><a href="#cb1-16" aria-hidden="true" tabindex="-1"></a>    by <span class="op">=</span> b.reshape([B] <span class="op">+</span> [<span class="dv">1</span>] <span class="op">*</span> (y.ndim <span class="op">-</span> <span class="dv">1</span>))</span>
+<span id="cb1-17"><a href="#cb1-17" aria-hidden="true" tabindex="-1"></a>    bh <span class="op">=</span> b.reshape([B] <span class="op">+</span> [<span class="dv">1</span>] <span class="op">*</span> (h.ndim <span class="op">-</span> <span class="dv">1</span>))</span>
+<span id="cb1-18"><a href="#cb1-18" aria-hidden="true" tabindex="-1"></a>    <span class="cf">return</span> y <span class="op">*</span> by, h <span class="op">*</span> bh, noise_var <span class="op">*</span> b.square()</span></code></pre></div>
+<p>假設每個 sample 為單一 UE，noise_var shape 為 [B]。MU-MIMO 需 per-UE
+physical gain、依 RU/Rx chain 設定 digital gain。此為相對尺度，非 dBm 到
+Aerial tensor 的絕對校準。</p>
+<h2 id="per-ue-rms-normalization-noise-conditioning">5. Per-UE RMS
+normalization + noise conditioning</h2>
+<p><span class="math display">\[s_u=\sqrt{\frac1{N_u}\sum_i|\hat
+H_{LS,u}[i]|^2+\epsilon}\]</span> <span class="math display">\[\tilde
+H_{LS,u}=\hat H_{LS,u}/s_u,\qquad
+\tilde\sigma_{E,u}^2=\sigma_{E,u}^2/s_u^2\]</span> <span
+class="math display">\[\hat H_{NN,u}=s_u f_\theta(\tilde
+H_{LS,u},\log_{10}(\tilde\sigma_{E,u}^2+\epsilon))\]</span></p>
+<div class="flow">
+<span>LS channel + noise estimate</span> → <span>RMS normalization +
+noise scaling</span> → <span>CNN / Transformer + FiLM</span> →
+<span>Restore scale</span> → <span>LMMSE → LLR → LDPC</span>
+</div>
+<p>Training 與 inference 使用相同 procedure。優先採用 normalized LS
+error variance、SNR；RMS factor 用於外部 DSP 還原。RSRP 單獨無法反映
+interference；colored interference 可加入 noise covariance。UE distance
+不一定可取得。</p>
+<h2 id="training-loss">6. Training loss</h2>
+<p><span class="math display">\[\mathcal L_A=\frac1B\sum_u\|\hat
+H_u-H_u\|_F^2\]</span> <span class="math display">\[\mathcal
+L_B=\frac1B\sum_u\|(\hat H_u-H_u)/s_u\|_F^2\]</span> <span
+class="math display">\[\mathcal L_C=\frac1B\sum_u\frac{\|\hat
+H_u-H_u\|_F^2}{\|H_u\|_F^2+\epsilon}\]</span></p>
+<p>A 為 raw MSE，B 為 normalized MSE，C 為 per-UE NMSE。優先比較
+B、C，避免強訊號 UE 主導 training。</p>
+<h2 id="mu-mimo-power-imbalance">7. MU-MIMO power imbalance</h2>
+<p>16Rx / 8 layers，四個 UE 各兩 layers，RSRP 分別 −80、−84、−89、−93
+dBm。</p>
+<p><span
+class="math display">\[H=[a_1G_1\;a_2G_2\;a_3G_3\;a_4G_4],\qquad
+y=\sum_u a_uG_ux_u+n\]</span></p>
+<table>
+<thead>
+<tr class="header">
+<th>Inter-UE power difference</th>
+<th style="text-align: right;">建議 sampling ratio</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>0–3 dB</td>
+<td style="text-align: right;">25%</td>
+</tr>
+<tr class="even">
+<td>3–6 dB</td>
+<td style="text-align: right;">25%</td>
+</tr>
+<tr class="odd">
+<td>6–10 dB</td>
+<td style="text-align: right;">25%</td>
+</tr>
+<tr class="even">
+<td>10–13 dB</td>
+<td style="text-align: right;">20%</td>
+</tr>
+<tr class="odd">
+<td>13–20 dB</td>
+<td style="text-align: right;">5%</td>
+</tr>
+</tbody>
+</table>
+<p>比例為假設，非實測。CE 可 per-UE normalization，但 detection
+前必須還原相對功率。</p>
+<h2 id="simulation-experiments">8. Simulation experiments</h2>
+<p>Phase 1：固定 SNR、channel、MCS、noise realization，digital gain 對應
+−93、−90、−87、−84、−80 dBm（amplitude
+0.473、0.668、0.944、1.334、2.113）。比較 Wiener 與 NN 的 NMSE、post-EQ
+SINR、BLER、LLR。</p>
+<table>
+<thead>
+<tr class="header">
+<th>Model</th>
+<th>Augmentation</th>
+<th>RMS</th>
+<th>Noise conditioning</th>
+<th>Loss</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>M0</td>
+<td>No</td>
+<td>No</td>
+<td>No</td>
+<td>MSE</td>
+</tr>
+<tr class="even">
+<td>M1</td>
+<td>Yes</td>
+<td>No</td>
+<td>No</td>
+<td>MSE</td>
+</tr>
+<tr class="odd">
+<td>M2</td>
+<td>No</td>
+<td>Yes</td>
+<td>No</td>
+<td>Normalized MSE</td>
+</tr>
+<tr class="even">
+<td>M3</td>
+<td>Yes</td>
+<td>Yes</td>
+<td>No</td>
+<td>Normalized MSE</td>
+</tr>
+<tr class="odd">
+<td>M4</td>
+<td>Yes</td>
+<td>Yes</td>
+<td>Yes</td>
+<td>Normalized MSE</td>
+</tr>
+<tr class="even">
+<td>M5</td>
+<td>Yes</td>
+<td>Yes</td>
+<td>Yes</td>
+<td>NMSE</td>
+</tr>
+</tbody>
+</table>
+<p>Phase 3：按 RSRP bins
+−93<sub>−91、−91</sub>−88、−88<sub>−85、−85</sub>−82、−82~−80 與 SNR
+−5、0、5、10、15、20、25 dB 分組評估 BLER。固定 digital gain 測試的
+NMSE、post-EQ SINR variation、10% BLER SNR shift 初始目標均 ≤0.2
+dB（非標準）。另外比較 FP16/FP32、throughput 與 GPU latency。</p>
+<h2 id="實測資料收集">9. 實測資料收集</h2>
+<table>
+<thead>
+<tr class="header">
+<th>Measurement</th>
+<th>Priority</th>
+<th>用途</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>DMRS RSRP、LS RMS</td>
+<td>P0</td>
+<td>真實 input distribution</td>
+</tr>
+<tr class="even">
+<td>LS error variance、pre-EQ SINR</td>
+<td>P0</td>
+<td>Noise conditioning</td>
+</tr>
+<tr class="odd">
+<td>Per-antenna IQ RMS、peak/RMS</td>
+<td>P1</td>
+<td>Gain、clipping</td>
+</tr>
+<tr class="even">
+<td>RU AGC、per-layer RSRP</td>
+<td>P1</td>
+<td>Digital scaling、rank</td>
+</tr>
+<tr class="odd">
+<td>PRBs、MCS、CRC、post-EQ SINR</td>
+<td>P1</td>
+<td>End-to-end correlation</td>
+</tr>
+</tbody>
+</table>
+<p><span
+class="math display">\[p(P_{RSRP},SNR,s_{LS},N_{layers},N_{PRB})\]</span></p>
+<p>確認 RSRP 是 per-RE、per-layer、per-antenna 或 summed。等 per-layer
+power 下，兩 layers 加總高 3 dB。</p>
+<h2 id="執行順序">10. 執行順序</h2>
+<p>先做固定 SNR 的 13 dB scaling sensitivity test 並 dump LS
+RMS（不必重訓）；再建立 −100 至 −75 dBm dataset、加入 RMS
+normalization、noise conditioning、NMSE loss、measurement-driven MU-MIMO
+distribution，最後以 bit-level loss fine-tuning 並驗證
+BLER。所有改善仍須實驗確認。</p>
+</body></html>
