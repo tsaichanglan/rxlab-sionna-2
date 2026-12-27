@@ -15,3 +15,6 @@ legacy/**/data/
 
 # experiment run logs (results/*.parquet and figs/ are committed)
 experiments/*/results/logs/
+
+# ray-traced paths (regenerate with `rxlab geo`)
+assets/data/

@@ -37,7 +37,8 @@ _OPTIONAL = ("cov_label", "initial_chest", "cdl_delay_spread_eval",
              "dct_num_keep", "dct_max_delay", "dct_domain", "dct_interp",
              "dct_threshold", "ara_prb_partition", "chea_prb_partition",
              "chea_prb_window", "multistage_order", "multistage_freq_only",
-             "multistage_centre_cov", "ablation_combo", "ablation_front_end")
+             "multistage_centre_cov", "ablation_combo", "ablation_front_end",
+             "geo_config_eval", "geowm_csi_input")
 
 
 def apply_eval_overrides(sys_parameters, overrides):
@@ -54,7 +55,9 @@ def apply_eval_overrides(sys_parameters, overrides):
                    ("cdl_delay_spread", a["cdl_delay_spread_eval"]),
                    ("cdl_angle_scale", a["cdl_angle_scale_eval"]),
                    ("cdl_aoa_offsets", a["cdl_aoa_offsets_eval"]),
-                   ("cdl_models", a["cdl_models_eval"])):
+                   ("cdl_models", a["cdl_models_eval"]),
+                   ("geo_config_eval", a["geo_config_eval"]),
+                   ("geowm_csi_input", a["geowm_csi_input"])):
         if _v is not None:
             setattr(sys_parameters, _k, _v)
 

@@ -42,12 +42,14 @@ __all__ = ["BaselineReceiver", "LowComplexityLMSEEstimator",
 _KBEST = ('baseline_lmmse_kbest', 'baseline_perf_csi_kbest', 'baseline_lslin_kbest',
           'baseline_ara_kbest', 'baseline_cnn_kbest', 'baseline_multistage_kbest',
           'baseline_combcnn_kbest', 'baseline_tfm_kbest', 'baseline_chea_kbest',
-          'baseline_cheaxl_kbest', 'baseline_dct_kbest', 'baseline_cnn_nofft_kbest')
+          'baseline_cheaxl_kbest', 'baseline_dct_kbest', 'baseline_cnn_nofft_kbest',
+          'baseline_geowm_kbest')
 _LMMSE_DET = ('baseline_lmmse_lmmse', 'baseline_lsnn_lmmse', 'baseline_lslin_lmmse',
               'baseline_ara_lmmse', 'baseline_cnn_lmmse', 'baseline_cnn_nofft_lmmse',
               'baseline_multistage_lmmse', 'baseline_combcnn_lmmse', 'baseline_tfm_lmmse',
               'baseline_chea_lmmse', 'baseline_cheaxl_lmmse', 'baseline_dct_lmmse',
-              'baseline_genie_da_lmmse', 'baseline_chnna_lmmse', 'baseline_perf_csi_lmmse')
+              'baseline_genie_da_lmmse', 'baseline_chnna_lmmse', 'baseline_perf_csi_lmmse',
+              'baseline_geowm_lmmse')
 _OAMP = ('baseline_lslin_oampnet', 'baseline_ara_oampnet', 'baseline_cnn_oampnet',
          'baseline_multistage_oampnet', 'baseline_perf_csi_oampnet')
 _PERF = ('baseline_perf_csi_lmmse', 'baseline_perf_csi_kbest', 'baseline_perf_csi_oampnet')
@@ -64,6 +66,34 @@ class _LLRScaledDetector(Block):
 
     def call(self, y, h_hat, err_var, no):
         return self._inner(y, h_hat, err_var, no) * self._llr_scale
+
+
+def _geowm_estimator(sp, rg, dmrs):
+    """GeoWMChannelEstimator from the ``geowm_*`` and ``geo_config*`` options."""
+    from rxlab.config.geo import load_geo_config
+
+    from .geo_wm_estimator import GeoWMChannelEstimator
+    clouds = sp.geo_config_paths()
+    if not sp._training_mode and len(clouds) != 1:
+        raise ValueError("baseline_geowm_* needs exactly one geo_config_eval: a receiver "
+                         f"serves one base station (got {len(clouds)})")
+    csi_input = getattr(sp, "geowm_csi_input", "ls")
+    interpolator = None
+    if csi_input == "wiener":
+        n = rg.num_effective_subcarriers
+        if sp.freq_cov_mat.shape[0] < n:
+            raise ValueError(f"frequency covariance covers {sp.freq_cov_mat.shape[0]} "
+                             f"subcarriers, the grid has {n}")
+        interpolator = LMMSEInterpolator(
+            rg.pilot_pattern, cov_mat_time=sp.time_cov_mat,
+            cov_mat_freq=sp.freq_cov_mat[:n, :n], cov_mat_space=sp.space_cov_mat,
+            order="s-f-t")
+    return GeoWMChannelEstimator(
+        resource_grid=rg, **dmrs, num_rx_ant=sp.num_rx_antennas,
+        points=load_geo_config(clouds[0]).points if clouds else None,
+        csi_input=csi_input, interpolator=interpolator,
+        window_prb=getattr(sp, "geowm_window_prb", 4),
+        net_kwargs=getattr(sp, "geowm_net", None))
 
 
 def _auto_lmmse_split(n_size_bwp, cov_tones):
@@ -151,8 +181,8 @@ class BaselineReceiver(Block):
             else:
                 interpolator = LMMSEInterpolator(
                     rg.pilot_pattern, cov_mat_time=sp.time_cov_mat,
-                    cov_mat_freq=sp.freq_cov_mat, cov_mat_space=sp.space_cov_mat,
-                    order="s-f-t")
+                    cov_mat_freq=sp.freq_cov_mat[:grid_tones, :grid_tones],
+                    cov_mat_space=sp.space_cov_mat, order="s-f-t")
                 self._est = PUSCHLSChannelEstimator(resource_grid=rg,
                                                     interpolator=interpolator, **dmrs)
         elif system == 'baseline_lsnn_lmmse':
@@ -203,6 +233,8 @@ class BaselineReceiver(Block):
                 d_model=getattr(sp, "tfm_d_model", 64),
                 num_layers=getattr(sp, "tfm_num_layers", 2),
                 num_heads=getattr(sp, "tfm_num_heads", 4))
+        elif system in ('baseline_geowm_lmmse', 'baseline_geowm_kbest'):
+            self._est = _geowm_estimator(sp, rg, dmrs)
         elif system in ('baseline_multistage_lmmse', 'baseline_multistage_kbest',
                         'baseline_multistage_oampnet'):
             from .multistage_estimator import (MultiStageChannelEstimator, centre_freq_cov,

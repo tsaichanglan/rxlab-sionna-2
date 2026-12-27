@@ -23,7 +23,7 @@ config values are Python expressions; the only TF object the configs use is
 
 import configparser
 import types
-from os.path import exists
+from os.path import exists, isabs
 
 import numpy as np
 import torch
@@ -273,8 +273,18 @@ class Parameters:
 
         # ----- covariance matrices -----
         if self.system in COV_SYSTEMS or \
+                (self.system.startswith("baseline_geowm")
+                 and getattr(self, "geowm_csi_input", "ls") == "wiener") or \
                 getattr(self, "initial_chest", None) in ("multistage", "multistage_ft"):
             self.load_cov_mats()
+
+    def geo_config_paths(self):
+        """Geo config files (rxlab.config.geo) of this run: ``geo_config`` in
+        training, ``geo_config_eval`` otherwise; one name or a list, relative to
+        ``CONFIG_DIR``. Empty if the config sets none."""
+        v = getattr(self, "geo_config" if self._training_mode else "geo_config_eval", None)
+        names = [v] if isinstance(v, str) else list(v or [])
+        return [n if isabs(n) else f"{_paths.CONFIG_DIR}/{n}" for n in names]
 
     def load_cov_mats(self):
         """``{cov_label}_{space,time,freq}_cov_mat.npy`` from ``WEIGHTS_DIR``
@@ -402,6 +412,15 @@ class Parameters:
                                        delay_spread_min=delay_spread_min,
                                        delay_spread_max=delay_spread_max,
                                        doppler_shift_max=doppler_shift_max)
+
+        elif self.channel_type == "RT":
+            from .rt_channel import RTChannel
+            self.channel = RTChannel(self.geo_config_paths(), rg,
+                                     num_rx_ant=self.num_rx_antennas,
+                                     num_tx_ant=self._pc.num_antenna_ports,
+                                     carrier_frequency=self.carrier_frequency,
+                                     min_speed=self.min_ut_velocity,
+                                     max_speed=self.max_ut_velocity)
 
         elif self.channel_type == "AWGN":
             self.channel = AWGN()

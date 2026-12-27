@@ -153,7 +153,7 @@ Keys under `eval:`, at the top level or per receiver:
 
 | Key | Meaning |
 |---|---|
-| `channel_type_eval` | `NTDLlow`, `DoubleTDLlow` / `DoubleTDLmedium` / `DoubleTDLhigh`, `TDL-B100`, `TDL-C300`, `CDL-A`..`CDL-E`, `UMi`, `UMa`, `AWGN` |
+| `channel_type_eval` | `NTDLlow`, `DoubleTDLlow` / `DoubleTDLmedium` / `DoubleTDLhigh`, `RT` (ray-traced site), `TDL-B100`, `TDL-C300`, `CDL-A`..`CDL-E`, `UMi`, `UMa`, `AWGN` |
 | `tdl_models` | e.g. `[A]`, `[A, B, C]` |
 | `max_ut_velocity_eval` | UE speed, m/s |
 | `n_size_bwp_eval` | number of PRBs |
@@ -165,6 +165,7 @@ Keys under `eval:`, at the top level or per receiver:
 | `ara_prb_partition`, `chea_prb_partition`, `chea_prb_window` | PRB partitioning of ARA / CHEA |
 | `ablation_combo`, `ablation_front_end` | MDX ablation (below) |
 | `cov_label`, `initial_chest` | covariance file label, initial channel estimate |
+| `geo_config_eval`, `geowm_csi_input` | geo config of the BS, `ls` or `wiener` input (geometry-aware estimator) |
 
 ## Receivers
 
@@ -185,6 +186,7 @@ preset names follow `baseline_<estimator>_<detector>`:
 | CHEA, CHEA-XL | `chea`, `cheaxl` | yes |
 | Transformer | `tfm` | yes |
 | CHNN-A | `chnna` | yes |
+| Geometry-aware world model | `geowm` | yes, and a geo config ([below](#geometry-aware-estimator)) |
 
 | Detector | Name part | Weights |
 |---|---|---|
@@ -203,7 +205,7 @@ baseline_dct_{lmmse,kbest}                  baseline_ara_{lmmse,kbest,oampnet}
 baseline_cnn_{lmmse,kbest,oampnet}          baseline_cnn_nofft_{lmmse,kbest}
 baseline_combcnn_{lmmse,kbest}              baseline_chea_{lmmse,kbest}
 baseline_cheaxl_{lmmse,kbest}               baseline_tfm_{lmmse,kbest}
-baseline_chnna_lmmse
+baseline_chnna_lmmse                        baseline_geowm_{lmmse,kbest}
 ```
 
 Neural receivers:
@@ -343,6 +345,51 @@ Environment variables: `MDX_GRAD_CLIP=<norm>` clips the gradient norm, and
 To evaluate a trained receiver, use its config in an `experiment.yaml`. The
 `.pt` checkpoint is picked up from `assets/weights` by its label. If you
 trained into `--out-dir`, copy the file there first.
+
+## Geometry-aware estimator
+
+`baseline_geowm_*` estimates the channel from the DMRS (LS or Wiener) and the
+point cloud of the buildings and obstacles around the BS. The two token
+sequences go through a 24-stage local/global transformer and a
+mixture-of-experts head, after EMWM (arXiv:2608.17769); details and shapes are
+in [geo_wm_estimator.py](rxlab/_torch/geo_wm_estimator.py). The UE position is
+not used.
+
+The cloud comes from a **geo config**, `assets/config/geo/<name>.yaml`. Each
+point is relative to the BS: x along the array boresight, y to its left, height
+measured from the antenna (negative below it), then conductivity [S/m] and
+relative permittivity:
+
+```yaml
+name: my_site
+columns: [x, y, height, conductivity, permittivity]
+points:
+- [35.2, -12.0, -4.5, 0.011, 7.07]
+```
+
+A statistical channel (TDL, CDL, UMi) has no relation to any cloud, so training
+and evaluation use `channel_type = 'RT'`: `rxlab geo` places BS sites in a
+Sionna RT scene and writes the geo config together with the matching paths
+(`assets/data/rt/`, not committed). The sites of `geowm_4x2.cfg`:
+
+```bash
+rxlab geo munich   --num-sites 9  --num-ue 2000 --seed 1             # training
+rxlab geo munich   --num-sites 3  --num-ue 2000 --seed 11 --start 9
+rxlab geo florence --num-sites 12 --num-ue 2000 --seed 2
+rxlab geo etoile   --num-sites 4  --num-ue 2000 --seed 3             # validation, test
+
+rxlab train geowm_4x2.cfg geowm            # --resume continues an interrupted run
+rxlab eval  experiments/eval_geowm_4x2
+```
+
+Design, results so far and test procedure:
+[docs/geowm-estimator.md](docs/geowm-estimator.md).
+
+Settings are in the `[geometry]` and `[geowm]` sections of the config. During
+training, `logs/train/<label>_geowm/val.csv` lists the NMSE on the validation
+sites for the classical estimate (`base`) and for the network with the right
+cloud (`net`), without one (`no_cloud`) and with another site's (`wrong_cloud`).
+The geometry helps only if `net` is better than the last two.
 
 ## Tests
 

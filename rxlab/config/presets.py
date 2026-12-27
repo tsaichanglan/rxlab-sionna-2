@@ -102,6 +102,7 @@ _EST = {
     "cnn_nofft": {"type": "cnn", "do_fft": False},
     "combcnn": {"type": "combcnn"},
     "tfm": {"type": "tfm"},
+    "geowm": {"type": "geowm"},
     "genie_da": {"type": "genie_da"},
     "chnna": {"type": "chnna"},
     "chea": {"type": "chea", "size": "base"},
@@ -161,6 +162,9 @@ def _baseline_recipe(est, det):
     if est in ("cnn", "cnn_nofft") and det == "lmmse":
         return LegacyEvalRecipe(False, "graph", "eval", warmup=True, weights=(
             _w("_receiver._est._cnn", f"{{label}}_{est}_weights"),))
+    if est == "geowm":
+        return LegacyEvalRecipe(True, "graph", "eval", weights=(
+            _w("_receiver._est._net", "{label}_geowm_weights"),))
     if det == "oampnet":
         pre = {"lslin": "", "multistage": "ms_", "perf_csi": "perfcsi_",
                "ara": "ara_", "cnn": "cnn_"}.get(est, f"{est}_")
@@ -193,6 +197,7 @@ def _build() -> dict[str, tuple[ReceiverSpec, LegacyEvalRecipe | None]]:
         "baseline_cnn_lmmse", "baseline_cnn_nofft_kbest", "baseline_cnn_nofft_lmmse",
         "baseline_cnn_oampnet", "baseline_combcnn_kbest", "baseline_combcnn_lmmse",
         "baseline_dct_kbest", "baseline_dct_lmmse", "baseline_genie_da_lmmse",
+        "baseline_geowm_kbest", "baseline_geowm_lmmse",
         "baseline_lmmse_kbest", "baseline_lmmse_lmmse", "baseline_lslin_kbest",
         "baseline_lslin_lmmse", "baseline_lslin_mmnet", "baseline_lslin_oampnet",
         "baseline_lsnn_lmmse", "baseline_multistage_kbest",

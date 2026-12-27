@@ -1,0 +1,233 @@
+"""Ray-traced BS sites: geo config + matching propagation paths (``rxlab geo``).
+
+    rxlab geo munich --num-sites 10 --num-ue 2000 --num-rx-ant 4
+
+draws BS sites in a Sionna RT scene and writes, per site,
+
+* ``assets/config/geo/<scene>_<i>.yaml``: the geo config, i.e. the buildings and
+  obstacles within ``--radius`` as ``(x, y, height, sigma, eps)`` relative to
+  the BS (see :mod:`rxlab.config.geo`), and the site parameters;
+* ``assets/data/rt/<scene>_<i>_<A>ant.npz``: uplink paths of random outdoor UEs
+  to that BS, read by :class:`rxlab._torch.rt_channel.RTChannel`.
+
+Both come from the same scene, so the cloud describes the channel. UE positions
+are used for tracing only; they are not stored in the geo config and never
+reach the receiver.
+"""
+
+from __future__ import annotations
+
+import argparse
+from pathlib import Path
+
+import numpy as np
+
+from rxlab.config.geo import GeoConfig, load_geo_config, save_geo_config
+
+__all__ = ["paths_file", "scene_cloud", "make_site", "trace_paths", "main"]
+
+
+def paths_file(geo_path, num_rx_ant):
+    from rxlab._torch import paths
+    return Path(paths.DATA_DIR) / "rt" / f"{Path(geo_path).stem}_{num_rx_ant}ant.npz"
+
+
+def _load(scene_name, frequency):
+    import sionna.rt as rt
+    if not hasattr(rt.scene, scene_name):
+        raise ValueError(f"unknown Sionna RT scene {scene_name!r}")
+    sc = rt.load_scene(getattr(rt.scene, scene_name))
+    sc.frequency = frequency
+    return sc
+
+
+def _first(v):
+    return float(np.asarray(v).ravel()[0])
+
+
+def _is_ground(obj):
+    b = obj.mi_mesh.bbox()
+    return _first(b.max.z) - _first(b.min.z) < 0.5 and _first(b.min.z) < 0.5
+
+
+def _outdoor(sc, xy, tol=0.1):
+    """True where nothing stands on the ground plane z = 0 at ``xy`` [N, 2]."""
+    import mitsuba as mi
+    n = len(xy)
+    o = mi.Point3f(xy[:, 0].astype(np.float32), xy[:, 1].astype(np.float32),
+                   np.full(n, 1e3, np.float32))
+    si = sc.mi_scene.ray_intersect(mi.Ray3f(o, mi.Vector3f(0, 0, -1)))
+    return np.asarray(si.is_valid()) & (np.abs(np.asarray(si.p.z)) < tol)
+
+
+def _to_bs_frame(p, bs, yaw):
+    d = p - np.asarray(bs)
+    c, s = np.cos(yaw), np.sin(yaw)
+    return np.stack([c * d[:, 0] + s * d[:, 1], -s * d[:, 0] + c * d[:, 1], d[:, 2]], -1)
+
+
+def scene_cloud(sc, bs, yaw, num_points, radius, rng):
+    """[num_points, 5] cloud, uniform over the building/obstacle surfaces within
+    ``radius`` (horizontal) of the BS. The ground plane is left out."""
+    import mitsuba as mi
+    objs = [o for o in sc.objects.values() if not _is_ground(o)]
+    area = np.array([_first(o.mi_mesh.surface_area()) for o in objs])
+    n_try = 1_000_000
+    out = []
+    for _ in range(20):
+        for o, n in zip(objs, rng.multinomial(n_try, area / area.sum())):
+            if n == 0:
+                continue
+            u = rng.random((3, n)).astype(np.float32)
+            ps = o.mi_mesh.sample_position(mi.Float(0.), mi.Point2f(u[0], u[1]))
+            p = np.stack([np.asarray(ps.p.x), np.asarray(ps.p.y), np.asarray(ps.p.z)], -1)
+            p = p[np.hypot(p[:, 0] - bs[0], p[:, 1] - bs[1]) < radius]
+            m = o.radio_material
+            mat = [_first(m.conductivity), _first(m.relative_permittivity)]
+            out.append(np.concatenate([_to_bs_frame(p, bs, yaw),
+                                       np.tile(mat, (len(p), 1))], 1))
+        if sum(map(len, out)) >= num_points:
+            break
+    p = np.concatenate(out)
+    if len(p) < num_points:
+        raise RuntimeError(f"only {len(p)} surface points within {radius} m of the BS")
+    return p[rng.permutation(len(p))[:num_points]].astype(np.float32)
+
+
+def make_site(sc, scene_name, name, rng, frequency, num_points=4096, radius=200.0,
+              min_buildings=0.05):
+    """A random outdoor mast (10-25 m) with a random boresight."""
+    b = sc.mi_scene.bbox()
+    lo = np.array([_first(b.min.x), _first(b.min.y)])
+    hi = np.array([_first(b.max.x), _first(b.max.y)])
+    mid, half = (lo + hi) / 2, (hi - lo) / 2 * 0.7
+    while True:
+        xy = mid + half * rng.uniform(-1, 1, 2)
+        ring = xy + 60 * np.sqrt(rng.random((400, 1))) * _unit(rng.uniform(0, 2 * np.pi, 400))
+        built = 1 - _outdoor(sc, ring).mean()
+        if _outdoor(sc, xy[None])[0] and built > min_buildings:
+            break
+    bs = [float(xy[0]), float(xy[1]), float(rng.uniform(10, 25))]
+    yaw = float(rng.uniform(-np.pi, np.pi))
+    site = dict(scene=scene_name, bs_position=[round(v, 3) for v in bs], yaw=round(yaw, 5),
+                frequency=float(frequency), radius=float(radius))
+    pts = scene_cloud(sc, site["bs_position"], site["yaw"], num_points, radius, rng)
+    return GeoConfig(name, pts, site)
+
+
+def _unit(a):
+    return np.stack([np.cos(a), np.sin(a)], -1)
+
+
+def trace_paths(sc, site, num_ue, num_rx_ant, num_tx_ant, rng, max_depth=4, max_paths=32,
+                chunk=250, ue_height=1.5, sector_deg=60.0, diffraction=True):
+    """Uplink paths of ``num_ue`` random outdoor UEs in the BS sector: dict of
+    ``a`` [N, A, ntx, P] complex, ``tau`` [N, P] s, ``k`` [N, P, 3] unit
+    direction from the UE towards each path. Traced BS -> UE (reciprocity)."""
+    import sionna.rt as rt
+    bs, yaw, radius = site["bs_position"], site["yaw"], site["radius"]
+    dual = num_rx_ant > 1
+    sc.tx_array = rt.PlanarArray(num_rows=1, num_cols=num_rx_ant // 2 if dual else 1,
+                                 pattern="tr38901", polarization="cross" if dual else "V")
+    sc.rx_array = rt.PlanarArray(num_rows=1, num_cols=num_tx_ant, pattern="iso",
+                                 polarization="V")
+    for n in list(sc.transmitters) + list(sc.receivers):
+        sc.remove(n)
+    sc.add(rt.Transmitter("bs", position=bs, orientation=[yaw, 0., 0.]))
+    solver = rt.PathSolver()
+    # a fixed set of receivers that only moves: Dr.Jit recompiles when their number changes
+    ues = [rt.Receiver(f"ue{i}", position=[0., 0., ue_height]) for i in range(chunk)]
+    for u in ues:
+        sc.add(u)
+    A, T, K, got, tried = [], [], [], 0, 0
+    pool, draws = np.zeros((0, 2)), 0
+    while got < num_ue:
+        if tried >= 4 * chunk and got < 0.2 * tried:
+            raise RuntimeError(f"only {got} of {tried} UEs are covered at this site")
+        r = radius * np.sqrt(rng.uniform(0.01, 1, 4 * chunk))
+        az = yaw + np.deg2rad(sector_deg) * rng.uniform(-1, 1, 4 * chunk)
+        xy = np.asarray(bs[:2]) + r[:, None] * _unit(az)
+        pool = np.concatenate([pool, xy[_outdoor(sc, xy)]])
+        draws += 1
+        if draws > 50 * (1 + num_ue // chunk):
+            raise RuntimeError("no outdoor area in the sector")
+        if len(pool) < chunk:
+            continue
+        xy, pool = pool[:chunk], pool[chunk:]
+        for u, p in zip(ues, xy):
+            u.position = [float(p[0]), float(p[1]), ue_height]
+        tried += chunk
+        paths = solver(sc, max_depth=max_depth, los=True, specular_reflection=True,
+                       diffuse_reflection=False, refraction=False, diffraction=diffraction)
+        a, tau = paths.cir(normalize_delays=True, out_type="numpy")   # [ue,ntx,1,A,P,1]
+        a = a[:, :, 0, :, :, 0].transpose(0, 2, 1, 3)
+        tau = tau[:, 0]
+        th, ph = np.array(paths.theta_r)[:, 0], np.array(paths.phi_r)[:, 0]
+        k = np.stack([np.sin(th) * np.cos(ph), np.sin(th) * np.sin(ph), np.cos(th)], -1)
+        valid = np.array(paths.valid)[:, 0]
+        pw = (np.abs(a) ** 2).sum((1, 2)) * valid
+        order = np.argsort(-pw, axis=1)[:, :max_paths]
+        npad = max_paths - order.shape[1]
+        a = np.take_along_axis(a * valid[:, None, None], order[:, None, None], 3)
+        tau = np.take_along_axis(np.where(valid, tau, 0.), order, 1)
+        k = np.take_along_axis(k, order[..., None], 1)
+        ok = pw.sum(1) > 0
+        A.append(np.pad(a, ((0, 0),) * 3 + ((0, npad),))[ok])
+        T.append(np.pad(tau, ((0, 0), (0, npad)))[ok])
+        K.append(np.pad(k, ((0, 0), (0, npad), (0, 0)))[ok])
+        got += int(ok.sum())
+    return dict(a=np.concatenate(A)[:num_ue].astype(np.complex64),
+                tau=np.concatenate(T)[:num_ue].astype(np.float32),
+                k=np.concatenate(K)[:num_ue].astype(np.float32))
+
+
+def main(argv=None):
+    from rxlab._torch import paths as P
+    a = argparse.ArgumentParser(prog="rxlab geo", description=__doc__,
+                                formatter_class=argparse.RawDescriptionHelpFormatter)
+    a.add_argument("scene", help="Sionna RT scene with flat ground (munich, etoile, florence, "
+                   "simple_street_canyon_with_cars), or an existing geo config (.yaml) with a "
+                   "site: block, to trace its paths only")
+    a.add_argument("--num-sites", type=int, default=1)
+    a.add_argument("--start", type=int, default=0, help="index of the first site (file name)")
+    a.add_argument("--num-points", type=int, default=4096, help="N_pc")
+    a.add_argument("--num-ue", type=int, default=2000)
+    a.add_argument("--num-rx-ant", type=int, default=4, help="BS antennas")
+    a.add_argument("--num-tx-ant", type=int, default=2, help="UE antenna ports")
+    a.add_argument("--frequency", type=float, default=2.14e9)
+    a.add_argument("--radius", type=float, default=200.0)
+    a.add_argument("--seed", type=int, default=0)
+    args = a.parse_args(argv)
+    rng = np.random.default_rng(args.seed)
+
+    def trace(sc, geo, path):
+        out = paths_file(path, args.num_rx_ant)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        d = trace_paths(sc, geo.site, args.num_ue, args.num_rx_ant, args.num_tx_ant, rng)
+        np.savez(out, **d)
+        print(f"{path.name}: {len(geo.points)} points, {len(d['a'])} UEs, "
+              f"{(np.abs(d['a']).sum((1, 2)) > 0).sum(1).mean():.1f} paths/UE -> {out}",
+              flush=True)
+
+    if args.scene.endswith(".yaml"):
+        path = Path(args.scene)
+        geo = load_geo_config(path)
+        if not geo.site:
+            raise SystemExit(f"{path} has no site: block, so its paths cannot be traced")
+        return trace(_load(geo.site["scene"], geo.site["frequency"]), geo, path)
+    sc = _load(args.scene, args.frequency)
+    done = i = 0
+    while done < args.num_sites:
+        name = f"{args.scene}_{args.start + done:02d}"
+        path = Path(P.CONFIG_DIR) / "geo" / f"{name}.yaml"
+        geo = make_site(sc, args.scene, name, rng, args.frequency, args.num_points, args.radius)
+        try:
+            trace(sc, geo, path)
+        except RuntimeError as e:                 # blocked site: draw another
+            i += 1
+            print(f"{name}: {e}; redrawing")
+            if i > 20 * args.num_sites:
+                raise
+            continue
+        save_geo_config(path, geo)
+        done += 1
