@@ -1,0 +1,24 @@
+# Geometry-aware estimator vs. classical ones on a ray-traced site (Etoile) that is
+# not in its training set. Needs `rxlab geo` (sites) and `rxlab train ... geowm`.
+name: eval_geowm_4x2
+eval:
+  channel_type_eval: RT
+  geo_config_eval: geo/etoile_00.yaml
+  max_ut_velocity_eval: 34.0
+  n_size_bwp_eval: 4
+  batch_size_eval: 30
+  batch_size_eval_small: 30
+mcs_index: [9, 14, 19]
+receivers:
+  baseline_lslin_lmmse:    {config: geowm_4x2.cfg}
+  baseline_lmmse_lmmse:    {config: geowm_4x2.cfg}
+  baseline_geowm_lmmse:    {config: geowm_4x2.cfg}
+  baseline_perf_csi_lmmse: {config: geowm_4x2.cfg}
+sweep:
+  num_tx: [2]
+  mcs_arr_eval_idx: [1]
+  snr_db: {start: 0, stop: 20, step: 4}
+  stop: {max_mc_iter: 200, num_target_block_errors: 500, target_bler: 1.0e-3}
+seed: 42
+figures:
+  - {name: bler_geowm_4x2, metric: bler, facet: mcs_arr_eval_idx, num_tx: 2}
