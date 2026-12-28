@@ -54,6 +54,41 @@ rxlab weights convert cdl_16x8_mu.cfg baseline_lslin_oampnet --mcs-idx 1   # per
 | `--num-tx N` | number of users to build the receiver with |
 | `--force` | overwrite an existing `.pt` file |
 
+### Moving to another host
+
+A clone has the code, configs and docs, but not the files that git doesn't
+track. Copy these from the old host:
+
+| Folder | Size | Needed for |
+|---|---|---|
+| `assets/weights/` | 39 MB | trained receivers, LMMSE covariances, some unit tests |
+| `assets/data/` | 137 MB | training and evaluating the [geometry-aware estimator](#geometry-aware-estimator); `rxlab geo` can also regenerate it |
+| `logs/train/geowm_4x2_pilot4000/` | 330 MB | weights of its 4,000-step pilot; optional |
+
+```bash
+# on the old host, in the repo
+rsync -avR assets/weights assets/data logs/train/geowm_4x2_pilot4000 \
+  user@newhost:/path/to/rxlab-sionna-2/
+```
+
+Then, on the new host:
+
+```bash
+cd /path/to/rxlab-sionna-2
+pip install -e ".[dev]"
+python -c "import torch; print(torch.cuda.is_available())"   # True is needed for training
+python -m pytest -q tests
+
+# only to evaluate the geowm pilot: put its weights where rxlab eval looks
+cp logs/train/geowm_4x2_pilot4000/geowm_4x2_geowm_weights.pt assets/weights/
+```
+
+To continue the work with Claude Code, open the repo folder on the new host and
+start a new conversation; it doesn't know the earlier ones. Have it read the
+relevant document first. For the geometry-aware estimator that is
+[docs/geowm-estimator.md](docs/geowm-estimator.md), with the open work in
+section 9.1.
+
 ## Layout
 
 ```
