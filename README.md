@@ -32,6 +32,32 @@ python -m pytest -q tests      # optional check, CPU only
 `~/.local/bin`). If that directory is not on `PATH`, use `python -m rxlab.cli`
 instead of `rxlab`; the arguments are the same.
 
+### Conda environment (shared hosts)
+
+On a host that others use too, install into a conda environment of your own.
+pip then changes only that environment, not the system Python or other users'
+environments.
+
+```bash
+conda create -p ~/envs/rxlab python=3.12
+conda activate ~/envs/rxlab
+python -m pip --version        # the path must be inside ~/envs/rxlab
+
+export PYTHONNOUSERSITE=1      # ignore packages in ~/.local
+python -m pip install --dry-run -e ".[dev]"    # preview, changes nothing
+python -m pip install -e ".[dev]"
+```
+
+- Don't install into an environment that others use: `sionna==2.2.0` is pinned
+  and would replace their version.
+- Don't use `sudo pip` or `pip install --user`. If pip prints "Defaulting to
+  user installation", it can't write to the environment: stop and check which
+  one is active.
+- Before training, look for a free GPU with `nvidia-smi` and select it, e.g.
+  `CUDA_VISIBLE_DEVICES=1 rxlab train ...`.
+
+To remove it: `conda deactivate`, then `conda env remove -p ~/envs/rxlab`.
+
 ### Weights
 
 The TF weight files belong in `assets/weights/`. They are stored with Git LFS
@@ -75,7 +101,7 @@ Then, on the new host:
 
 ```bash
 cd /path/to/rxlab-sionna-2
-pip install -e ".[dev]"
+pip install -e ".[dev]"        # shared host: use a conda environment, see above
 python -c "import torch; print(torch.cuda.is_available())"   # True is needed for training
 python -m pytest -q tests
 
