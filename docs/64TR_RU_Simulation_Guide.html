@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>64TR uplink without a physical RU</title>
+<meta name="claude:search" content="Guide to simulating a 64-antenna 5G uplink without a physical radio unit. Explains where 64 receive antennas are reduced to 8 or 16 ports, what Sionna, pyAerial, cuPHY and the NVIDIA RU emulator each do, a tested software RU, and layer limits of Aerial and FlexRAN.">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Hanken+Grotesk:wght@400;500;700&display=swap">
+<style>
+:root{color-scheme:light;--ink:#111;--dim:#55554f;--line:#d3d3ce;--soft:#f1f1ee;--blue:#1b64be;--red:#c2410c}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:#fff;color:var(--ink);font:16px/1.55 "Hanken Grotesk","Segoe UI",Arial,sans-serif;overflow-x:clip}
+header,section,footer{max-width:1120px;margin:auto;padding:0 max(16px,3vw)}
+header{padding-top:36px}section{padding-top:44px}footer{padding-block:36px 56px;color:var(--dim);font-size:14px}
+h1{font-size:clamp(32px,5vw,46px);line-height:1.05;font-weight:500;margin:0 0 10px;max-width:24ch}
+h2{font-size:27px;line-height:1.15;font-weight:500;margin:0 0 12px;padding-top:14px;border-top:2px solid var(--ink)}
+h3{font-size:18px;margin:26px 0 6px}
+p,ul,ol{max-width:72ch;margin:0 0 12px}li{margin-bottom:5px}
+.meta{color:var(--dim)}
+figure{margin:22px 0}img,svg{display:block;max-width:100%;height:auto}figcaption{font-size:14.5px;color:var(--dim);max-width:85ch;margin-top:9px}
+.two{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,400px),1fr));gap:10px 36px;align-items:start}
+.scroll{overflow-x:auto}table{border-collapse:collapse;width:100%;font-size:15px;margin:10px 0 16px}
+th,td{text-align:left;vertical-align:top;padding:8px 14px 8px 0;border-bottom:1px solid var(--line)}th{font-weight:700;border-bottom-color:var(--ink)}
+td.n,th.n{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+.sum{background:var(--soft);padding:18px 22px 10px;margin:22px 0}
+pre{overflow-x:auto;background:var(--soft);padding:14px 16px;font-size:13.5px;line-height:1.5;margin:10px 0}
+i.d{display:inline-block;width:11px;height:11px;border-radius:50%;margin:0 5px 0 0}
+svg text{font-family:"Hanken Grotesk","Segoe UI",Arial,sans-serif;fill:#111}a{color:var(--blue)}
+@media print{section{padding-top:24px}figure,table,.sum{break-inside:avoid}h2,h3{break-after:avoid}}
+</style></head><body>
+<header><h1>64TR uplink without a physical RU</h1>
+<p class="meta">How 64 receive antennas become 8 or 16 ports, and how to reproduce it in Sionna and pyAerial. 29 December 2026.</p>
+<div class="sum"><p><b>A physical 64TR RU is not needed to study channel estimation. The RU's reduction from 64 antennas to 8 or 16 ports is a matrix multiplication, which a short function can perform in simulation.</b></p>
+<ul><li>In a real system with a Category B RU, the reduction happens in the RU, before the DU estimates the channel.</li>
+<li>Sionna's PUSCH receiver and pyAerial's do not perform it. Both process whatever antennas they are given, so the reduction must be added in front of them.</li>
+<li>NVIDIA's RU emulator does not perform it either. It replays stored, already reduced signals to test the fronthaul and the DU.</li>
+<li>Published limits for 64T64R are 16 downlink and 8 uplink layers, for both Aerial and Intel's FlexRAN fronthaul library.</li></ul></div></header>
+
+<section><h2>1. Where 64 becomes 8 or 16</h2>
+<figure><div class="scroll"><svg viewBox="-1 0 924 466" style="min-width:780px;max-width:1000px" role="img" aria-label="Top: real system, the radio unit reduces 64 antennas to 8 or 16 streams and the DU receives them. Bottom: in simulation a software RU does the same between the channel model and the receiver."><defs><marker id="a" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L8 4L0 8z" fill="#111"/></marker></defs><text x="0" y="16" font-size="15" font-weight="700">Real system</text><text x="0" y="256" font-size="15" font-weight="700">Simulation without a physical RU</text><rect x="0" y="34" width="190" height="86" fill="#fff" stroke="#111" stroke-width="1.3"/><text x="12" y="59" font-size="15" font-weight="700">Users and air</text><text x="12" y="81" font-size="13.5">L layers in total</text><rect x="300" y="34" width="200" height="86" fill="#dcebfc" stroke="#111" stroke-width="1.3"/><text x="312" y="59" font-size="15" font-weight="700">RU</text><text x="312" y="81" font-size="13.5">64 antennas, FFT</text><text x="312" y="100" font-size="13.5">apply weights B</text><rect x="700" y="34" width="220" height="86" fill="#fff" stroke="#111" stroke-width="1.3"/><text x="712" y="59" font-size="15" font-weight="700">DU: PUSCH receiver</text><text x="712" y="81" font-size="13.5">channel estimate K × L</text><text x="712" y="100" font-size="13.5">equalize, decode</text><rect x="300" y="142" width="200" height="0" visibility="hidden" fill="#fff" stroke="#111" stroke-width="1.3"/><path d="M190 77H298" stroke="#111" stroke-width="1.6" fill="none" marker-end="url(#a)"/><text x="244" y="67" font-size="13.5" text-anchor="middle">64 signals</text><path d="M500 77H698" stroke="#111" stroke-width="1.6" fill="none" marker-end="url(#a)"/><text x="600" y="67" font-size="13.5" text-anchor="middle">K = 8 or 16 streams</text><rect x="700" y="146" width="220" height="76" fill="#fff" stroke="#111" stroke-width="1.3"/><text x="712" y="171" font-size="15" font-weight="700">DU: weights</text><text x="712" y="193" font-size="13.5">from SRS measured on</text><text x="712" y="212" font-size="13.5">all 64 antennas</text><path d="M700 184H400V122" stroke="#111" stroke-width="1.6" fill="none" marker-end="url(#a)"/><text x="550" y="175" font-size="13.5" text-anchor="middle">weights B</text><rect x="0" y="274" width="190" height="86" fill="#fff" stroke="#111" stroke-width="1.3"/><text x="12" y="299" font-size="15" font-weight="700">Channel model</text><text x="12" y="321" font-size="13.5">ray tracing or CDL</text><text x="12" y="340" font-size="13.5">gives 64 signals</text><rect x="300" y="274" width="200" height="86" fill="#dcebfc" stroke="#111" stroke-width="1.3"/><text x="312" y="299" font-size="15" font-weight="700">Software RU</text><text x="312" y="321" font-size="13.5">y_port = B · y</text><text x="312" y="340" font-size="13.5">then 9-bit rounding</text><rect x="700" y="274" width="220" height="86" fill="#fff" stroke="#111" stroke-width="1.3"/><text x="712" y="299" font-size="15" font-weight="700">Same receiver</text><text x="712" y="321" font-size="13.5">Sionna or pyAerial</text><text x="712" y="340" font-size="13.5">sees K antennas</text><rect x="300" y="382" width="200" height="0" visibility="hidden" fill="#fff" stroke="#111" stroke-width="1.3"/><path d="M190 317H298" stroke="#111" stroke-width="1.6" fill="none" marker-end="url(#a)"/><text x="244" y="307" font-size="13.5" text-anchor="middle">64 signals</text><path d="M500 317H698" stroke="#111" stroke-width="1.6" fill="none" marker-end="url(#a)"/><text x="600" y="307" font-size="13.5" text-anchor="middle">K = 8 or 16 streams</text><rect x="700" y="386" width="220" height="76" fill="#fff" stroke="#111" stroke-width="1.3"/><text x="712" y="411" font-size="15" font-weight="700">Weights in software</text><text x="712" y="433" font-size="13.5">from simulated SRS</text><text x="712" y="452" font-size="13.5">or fixed DFT beams</text><path d="M700 424H400V362" stroke="#111" stroke-width="1.6" fill="none" marker-end="url(#a)"/><text x="550" y="415" font-size="13.5" text-anchor="middle">weights B</text><text x="560" y="98" font-size="13.5" text-anchor="start"></text></svg></div><figcaption>Figure 1. The blue block is the only part that a missing RU takes away. In simulation, a software RU sits between the channel model and the receiver.</figcaption></figure>
+<p>Two different numbers are easily confused:</p>
+<ul><li><b>Layers (L)</b> are the data streams that the users send. The DMRS pilots pass through the users' own precoder W, so the receiver directly measures the effective channel H·W, of size 64 × L. No conversion is needed on this side.</li>
+<li><b>Receive ports (K)</b> are the streams that the RU sends to the DU. The RU computes y<sub>port</sub> = B·y, with B of size K × 64. The DU then estimates B·H·W, of size K × L.</li></ul>
+<p>K must be at least L. With K = L there is just one stream per layer. A larger K, such as 16 ports for 8 layers, leaves the DU spare dimensions to suppress interference and to correct weights that are slightly wrong.</p>
+<h3>Where B comes from</h3>
+<ul><li><b>Fixed beams (static).</b> B is chosen from a table of beams, for example DFT beams. It is simple, and each port has a known direction.</li>
+<li><b>SRS-based (dynamic).</b> The DU estimates the channel on all 64 antennas from the users' SRS, computes weights, and sends them to the RU before the PUSCH slot. The weights are only as good as the last SRS, which is noisy and some milliseconds old.</li></ul>
+<p>Some newer RUs compute weights or equalize from the DMRS themselves. <a href="RU_DU_Massive_MIMO.html">RU_DU_Massive_MIMO.html</a> compares those options; this page assumes the common case above.</p></section>
+
+<section><h2>2. What each tool does</h2>
+<div class="scroll"><table style="min-width:820px"><tr><th>Tool</th><th>Has a channel model?</th><th>Reduces 64 to K?</th><th>What it is good for</th></tr>
+<tr><td><b>Sionna</b> 2.2</td><td>Yes: ray tracing, CDL, TDL</td><td><b>No.</b> <code>PUSCHReceiver</code> passes every antenna to channel estimation and detection. It has no RU or fronthaul.</td><td>Algorithm research and training</td></tr>
+<tr><td><b>pyAerial</b> 26-1</td><td>Yes: CDL and TDL on the GPU, where layers equal antennas</td><td><b>No.</b> The PUSCH example uses 2 receive antennas. <code>enable_ul_rx_bf=1</code> does not beamform: it tells the receiver to expect <code>num_ul_streams</code> ports instead of <code>num_rx_ant</code>.</td><td>Checking an algorithm against NVIDIA's production receiver</td></tr>
+<tr><td><b>cuPHY</b>, the DU software</td><td>No</td><td><b>No, it prepares the weights.</b> It estimates SRS on up to 64 antennas, computes regularized zero-forcing weights, and sends them to the RU. PUSCH arrives already reduced.</td><td>Real-time DU</td></tr>
+<tr><td><b>RU emulator</b></td><td>No</td><td><b>No.</b> It answers each uplink request with IQ samples from a test-vector file, picked by port, symbol and PRB. It can check the weights it receives but does not apply them to uplink data.</td><td>Fronthaul protocol, timing, DU load</td></tr>
+<tr><td><b>5GModel</b>, NVIDIA's MATLAB model</td><td>Yes: CDL, 64 antennas</td><td><b>Yes.</b> <code>ulRxBf.m</code> is a software RU. It applies zero-forcing weights, from SRS or the true channel, and then fronthaul compression.</td><td>Reference design; generating test vectors</td></tr></table></div>
+<p>The MATLAB model confirms the approach: NVIDIA also replaces the RU with a multiplication when it simulates 64-antenna PUSCH. Its weights give one port per layer, so 8 layers arrive as 8 ports.</p></section>
+
+<section><h2>3. How to work without a physical RU</h2>
+<div class="scroll"><table style="min-width:760px"><tr><th>Goal</th><th>Setup</th><th>Hardware</th></tr>
+<tr><td><b>A. Develop and train the estimator</b></td><td>Sionna channel, 64 antennas → software RU → estimator and receiver on K ports</td><td>One GPU</td></tr>
+<tr><td><b>B. Check against a production receiver</b></td><td>The same K-port signals → pyAerial PUSCH receiver with <code>num_rx_ant</code> = K</td><td>One GPU supported by Aerial</td></tr>
+<tr><td><b>C. Test the DU in real time</b></td><td>Store the K-port signals as test vectors → RU emulator → fronthaul → cuPHY</td><td>DU server, usually a second server for the emulator, and network cards</td></tr></table></div>
+<p><b>Start with A.</b> It covers what matters for estimation accuracy. B adds confidence in the baseline. C tests timing and protocol only, and adds nothing about channel estimation accuracy.</p>
+<h3>Software RU for Sionna</h3>
+<div class="scroll"><pre><code>import torch
+
+def software_ru(y, B, bits=9):
+    &quot;&quot;&quot;y: [batch, rx, 64, symbol, subcarrier]   B: [batch, K, 64], orthonormal rows&quot;&quot;&quot;
+    z = torch.einsum(&#x27;bka,brast-&gt;brkst&#x27;, B, y)            # 64 antennas -&gt; K ports
+    prb = z.unflatten(-1, (-1, 12))                       # fronthaul: one exponent per PRB
+    peak = torch.view_as_real(prb).abs().amax((-1, -2))
+    step = 2. ** torch.ceil(torch.log2(peak / (2 ** (bits - 1) - 1)))[..., None]
+    q = lambda v: torch.round(v / step) * step
+    return torch.complex(q(prb.real), q(prb.imag)).flatten(-2)
+
+def weights_from_srs(H, K):
+    &quot;&quot;&quot;H: [batch, prb, 64, user ports], a NOISY channel estimate from simulated SRS&quot;&quot;&quot;
+    R = (H @ H.mH).mean(1)                                # one B for the whole allocation
+    return torch.linalg.eigh(R)[1][..., -K:].mH
+
+y, h = channel(x, no)                                     # 64 antennas, noise included
+y16  = software_ru(y, weights_from_srs(H_srs, 16))
+bits = pusch_receiver(y16, no)                            # unmodified Sionna PUSCHReceiver</code></pre></div>
+<p>Four details matter:</p>
+<ul><li><b>Add the noise before B</b>, on the 64 antennas, as in a real RU.</li>
+<li><b>Keep the rows of B orthonormal.</b> The noise then stays white with the same variance, which Sionna's receiver assumes. Zero-forcing weights, as in Aerial, color the noise and need whitening first.</li>
+<li><b>Keep B constant over the band that the estimator interpolates across.</b> If B changes from one PRB group to the next, the channel at the ports jumps there. Aerial handles this with per-group estimation (<code>enable_per_prg_chest</code>).</li>
+<li><b>Compute B from a noisy, delayed SRS estimate.</b> Using the true channel gives results that no real system reaches.</li></ul>
+<h3>Test of the software RU</h3>
+<p>Sionna's unmodified <code>PUSCHReceiver</code> decoded all 16 test blocks from 16 software-RU ports at −10 dB SNR per antenna (4 users, 16-QAM, 4 PRB, SRS-based weights). On the CPU, detection of the same batch took 0.6 s with 16 ports and 49 s with 64 antennas.</p>
+<p>The next table compares the achieved rate, summed over the 4 layers, with Sionna's LS estimate and with the true channel given to the equalizer.</p>
+<div class="scroll"><table style="min-width:620px;max-width:860px"><tr><th>Input to the receiver</th><th class="n">LS, −10 dB</th><th class="n">True channel, −10 dB</th><th class="n">LS, −5 dB</th><th class="n">True channel, −5 dB</th></tr>
+<tr><td>64 antennas</td><td class="n">2.4</td><td class="n">7.7</td><td class="n">5.5</td><td class="n">12.0</td></tr>
+<tr><td>16 ports, DFT beams</td><td class="n">2.8</td><td class="n">5.7</td><td class="n">6.9</td><td class="n">10.4</td></tr>
+<tr><td>16 ports, SRS-based</td><td class="n">2.5</td><td class="n">5.3</td><td class="n">6.7</td><td class="n">10.2</td></tr>
+<tr><td>8 ports, DFT beams</td><td class="n">2.5</td><td class="n">4.5</td><td class="n">6.1</td><td class="n">8.5</td></tr>
+<tr><td>8 ports, SRS-based</td><td class="n">2.4</td><td class="n">4.4</td><td class="n">6.9</td><td class="n">9.5</td></tr></table></div>
+<p>Rates are in bit/s/Hz, averaged over 480 random four-user channels per SNR. DFT beams were picked, and SRS-based weights computed, from a noisy SRS estimate at the same SNR as the data, with no delay.</p>
+<p><b>With plain LS estimation, 16 ports do no worse than 64 antennas</b>, because the LS error on 64 weak antennas outweighs the extra signal. The large gap to the true-channel columns is what a better estimator could recover. It is widest with 64 antennas.</p>
+</section>
+
+<section><h2>4. Limit with a perfect channel estimate</h2>
+<p>The table shows the sum rate left after reduction, relative to using all 64 antennas, on four ray-traced sites in Paris. "Best" uses the strongest directions of the true channel, so it is an upper bound. DFT beams were also picked with the true channel.</p>
+<div class="scroll"><table style="min-width:560px;max-width:820px"><tr><th class="n">Layers</th><th class="n">Ports</th><th class="n">DFT beams, −10 dB</th><th class="n">DFT beams, 0 dB</th><th class="n">Best, −10 dB</th><th class="n">Best, 0 dB</th></tr>
+<tr><td class="n">4</td><td class="n">8</td><td class="n">72%</td><td class="n">71%</td><td class="n">100%</td><td class="n">100%</td></tr><tr><td class="n">4</td><td class="n">16</td><td class="n">88%</td><td class="n">89%</td><td class="n">100%</td><td class="n">100%</td></tr><tr><td class="n">4</td><td class="n">32</td><td class="n">97%</td><td class="n">97%</td><td class="n">100%</td><td class="n">100%</td></tr><tr><td class="n">8</td><td class="n">8</td><td class="n">55%</td><td class="n">45%</td><td class="n">99%</td><td class="n">98%</td></tr><tr><td class="n">8</td><td class="n">16</td><td class="n">80%</td><td class="n">77%</td><td class="n">100%</td><td class="n">100%</td></tr><tr><td class="n">8</td><td class="n">32</td><td class="n">94%</td><td class="n">94%</td><td class="n">100%</td><td class="n">100%</td></tr><tr><td class="n">16</td><td class="n">16</td><td class="n">66%</td><td class="n">53%</td><td class="n">99%</td><td class="n">98%</td></tr><tr><td class="n">16</td><td class="n">32</td><td class="n">90%</td><td class="n">85%</td><td class="n">100%</td><td class="n">100%</td></tr></table></div>
+<p>SNR is per antenna. The allocation is 4 PRB; the channel is assumed perfectly known for equalization. A wider band or an outdated SRS would lower the "best" figures.</p>
+<p><b>Fixed beams need about twice as many ports as layers</b> to keep roughly 77–90% of the rate. Channel-based weights can work with as many ports as layers, provided the SRS is good.</p></section>
+
+<section><h2>5. Maximum layers in Aerial and FlexRAN</h2>
+<div class="scroll"><table style="min-width:760px"><tr><th>Platform</th><th class="n">Downlink</th><th class="n">Uplink</th><th>Basis</th></tr>
+<tr><td><b>NVIDIA Aerial</b>, 64T64R MU-MIMO</td><td class="n">16</td><td class="n">8</td><td>Documented limits for 26-1 and 26-2 [1, 2]</td></tr>
+<tr><td>Aerial, one user</td><td class="n">4</td><td class="n">4</td><td>Same pages</td></tr>
+<tr><td>Aerial, 32-layer build</td><td class="n">32</td><td class="n">8</td><td>Off by default (<code>ENABLE_32DL</code>). Release notes call it functional "without timing closure", so not proven in real time [3]</td></tr>
+<tr><td><b>Intel FlexRAN</b>, 64T64R</td><td class="n">16</td><td class="n">8</td><td>Massive MIMO example, 3 cells of 100 MHz, in the fronthaul library documentation [4]</td></tr>
+<tr><td>FlexRAN, 32T32R</td><td class="n">8</td><td class="n">4</td><td>Category B example on the same page [4]</td></tr></table></div>
+<p>The FlexRAN figures are published example configurations, not a stated maximum. Intel's own L1 release notes are not public, so a newer release could support more.</p>
+<p>Orthogonal pilots also limit the uplink. DMRS type 1 offers 4 ports with one pilot symbol and 8 with two; type 2 offers 6 and 12.</p></section>
+
+<section><h2>6. What this means for our estimator</h2>
+<p>The current 64TR setup gives the estimator all 64 antennas and 4 layers. That matches an RU that forwards every antenna, not a Category B RU. Suggested order:</p>
+<ol><li><b>Keep 64 antennas for the first geometry study.</b> It keeps the full spatial information, and the test in section 3 shows the most room for a better estimate there.</li>
+<li><b>Then test 16 ports with fixed DFT beams.</b> Each port has a known direction that can be matched to the map. Give the network the beam index or direction as an input.</li>
+<li><b>Use SRS-based weights as the strong conventional reference.</b> Their directions change with the users, so the network would need B itself to relate ports to the map.</li>
+<li><b>For 8 layers</b>, set <code>dmrs_length = 2</code> and add users and DMRS ports. Eight is also the uplink limit of both platforms.</li></ol></section>
+
+<footer><h2 style="color:#111">Sources and basis</h2>
+<p>Statements about Sionna come from the installed 2.2.0 source. Those about pyAerial, cuPHY, the RU emulator and 5GModel come from the Aerial 26-1 source; none of these were run here. Sections 3 and 4 report our own CPU simulations.</p>
+<ol><li><a href="https://docs.nvidia.com/aerial/cuda-accelerated-ran/26-1/release_notes/supported_features_and_configurations.html">Aerial 26-1: supported features and configurations</a></li>
+<li><a href="https://docs.nvidia.com/aerial/cuda-accelerated-ran/26-2/features/cuphy_features.html">Aerial 26-2: cuPHY features</a></li>
+<li><a href="https://docs.nvidia.com/aerial/cuda-accelerated-ran/26-2/release_notes/previous_releases.html">Aerial: previous releases</a></li>
+<li><a href="https://docs.o-ran-sc.org/projects/o-ran-sc-o-du-phy/en/latest/Sample-Application_fh.html">O-RAN SC: O-DU PHY fronthaul library, sample application</a></li>
+<li><a href="https://docs.nvidia.com/aerial/cuda-accelerated-ran/26-2/cubb/cubb_integration_guide/beamforming.html">Aerial: 64TR MU-MIMO with static and dynamic beamforming</a></li></ol></footer>
+</body></html>
