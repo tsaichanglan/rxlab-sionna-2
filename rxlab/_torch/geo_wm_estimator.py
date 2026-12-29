@@ -44,15 +44,18 @@ together) is one more.
 The UE position is not known and not an input.
 """
 
+import json
 import math
 
+import numpy as np
 import torch
 import torch.nn.functional as F
 from sionna.phy.nr import PUSCHLSChannelEstimator
 from torch import nn
 from torch.utils.checkpoint import checkpoint
 
-__all__ = ["GeoWMNet", "GeoWMChannelEstimator", "farthest_point_groups"]
+__all__ = ["GeoWMNet", "GeoWMChannelEstimator", "farthest_point_groups",
+           "load_mirror_backbone"]
 
 NUM_CSI_CHANNELS = 4
 
@@ -165,10 +168,30 @@ def _rotate(x, rope):
     return torch.cat([a * cos - b * sin, a * sin + b * cos], -1)
 
 
-class Block(nn.Module):
-    """LayerNorm -> attention -> + ; LayerNorm -> feed-forward -> + (EMWM Fig. 3)."""
+class LoRALinear(nn.Module):
+    """Frozen linear layer plus a trainable low-rank term, zero at the start
+    (EMWM Eq. (17)): W0 + alpha / rank * B A."""
 
-    def __init__(self, d_model, num_heads, mlp_ratio=4):
+    def __init__(self, base, rank, alpha):
+        super().__init__()
+        self.base = base.requires_grad_(False)
+        self.lora_a = nn.Parameter(torch.empty(rank, base.in_features))
+        self.lora_b = nn.Parameter(torch.zeros(base.out_features, rank))
+        nn.init.kaiming_uniform_(self.lora_a, a=math.sqrt(5))
+        self._k = alpha / rank
+
+    def forward(self, x):
+        return self.base(x) + self._k * F.linear(F.linear(x, self.lora_a), self.lora_b)
+
+
+class Block(nn.Module):
+    """LayerNorm -> attention -> + ; LayerNorm -> feed-forward -> + (EMWM Fig. 3).
+
+    ``mirror``: the block of HunyuanWorld-Mirror (arXiv:2510.10726), so that its
+    weights can be loaded: q and k are normalised, each residual has a learned
+    scale, and the rotary embedding pairs features within each axis's half."""
+
+    def __init__(self, d_model, num_heads, mlp_ratio=4, mirror=False):
         super().__init__()
         self._h = num_heads
         self.norm1 = nn.LayerNorm(d_model)
@@ -177,12 +200,27 @@ class Block(nn.Module):
         self.norm2 = nn.LayerNorm(d_model)
         self.mlp = nn.Sequential(nn.Linear(d_model, mlp_ratio * d_model), nn.GELU(),
                                  nn.Linear(mlp_ratio * d_model, d_model))
+        self._mirror = bool(mirror)
+        if mirror:
+            self.q_norm = nn.LayerNorm(d_model // num_heads)
+            self.k_norm = nn.LayerNorm(d_model // num_heads)
+            self.scale1 = nn.Parameter(torch.full((d_model,), 0.01))
+            self.scale2 = nn.Parameter(torch.full((d_model,), 0.01))
 
     def forward(self, x, rope):
         b, n, d = x.shape
         q, k, v = self.qkv(self.norm1(x)).reshape(b, n, 3, self._h, -1).permute(2, 0, 3, 1, 4)
+        if self._mirror:
+            # (axis, pair, freq) -> (pair, axis, freq), the order _rotate expects; the
+            # attention weights only see q.k, so the order need not be restored
+            q, k = (norm(u).unflatten(-1, (2, 2, -1)).transpose(-3, -2).flatten(-3)
+                    for norm, u in ((self.q_norm, q), (self.k_norm, k)))
         o = F.scaled_dot_product_attention(_rotate(q, rope), _rotate(k, rope), v)
-        x = x + self.proj(o.transpose(1, 2).reshape(b, n, d))
+        o = self.proj(o.transpose(1, 2).reshape(b, n, d))
+        if self._mirror:
+            x = x + self.scale1 * o
+            return x + self.scale2 * self.mlp(self.norm2(x))
+        x = x + o
         return x + self.mlp(self.norm2(x))
 
 
@@ -190,11 +228,14 @@ class WorldModelBackbone(nn.Module):
     """``num_stages`` x (local block, global block); returns the CSI and geo
     tokens' [local ; global] features of the last stage (EMWM Eq. (16))."""
 
-    def __init__(self, d_model, num_heads, num_stages=24, grad_checkpoint=False):
+    def __init__(self, d_model, num_heads, num_stages=24, grad_checkpoint=False,
+                 mirror=False, lora_rank=0, lora_alpha=32):
         super().__init__()
         self._ckpt = bool(grad_checkpoint)      # less memory, about one more forward pass
-        self.local_blocks = nn.ModuleList(Block(d_model, num_heads) for _ in range(num_stages))
-        self.global_blocks = nn.ModuleList(Block(d_model, num_heads) for _ in range(num_stages))
+        self.local_blocks = nn.ModuleList(Block(d_model, num_heads, mirror=mirror)
+                                          for _ in range(num_stages))
+        self.global_blocks = nn.ModuleList(Block(d_model, num_heads, mirror=mirror)
+                                           for _ in range(num_stages))
         for m in self.modules():
             if isinstance(m, nn.Linear):
                 nn.init.trunc_normal_(m.weight, std=0.02)
@@ -202,6 +243,10 @@ class WorldModelBackbone(nn.Module):
         for blk in [*self.local_blocks, *self.global_blocks]:      # GPT-2 residual scaling
             for lin in (blk.proj, blk.mlp[-1]):
                 nn.init.trunc_normal_(lin.weight, std=0.02 / math.sqrt(4 * num_stages))
+        if lora_rank:                           # everything else in the backbone is frozen
+            self.requires_grad_(False)
+            for blk in [*self.local_blocks, *self.global_blocks]:
+                blk.qkv = LoRALinear(blk.qkv, int(lora_rank), float(lora_alpha))
 
     def forward(self, x, num_ant, num_csi, rope):
         """``x`` [B, A*num_csi + N_g, d]; ``rope`` tables for that sequence."""
@@ -222,6 +267,53 @@ class WorldModelBackbone(nn.Module):
             else:
                 loc, x = stage(*blocks, x)
         return torch.cat([loc, x], -1)
+
+
+def _read_safetensors(path):
+    """{name: tensor} of a .safetensors file with F32 tensors, memory-mapped."""
+    with open(path, "rb") as f:
+        n = int.from_bytes(f.read(8), "little")
+        head = json.loads(f.read(n))
+    head.pop("__metadata__", None)
+    raw = np.memmap(path, np.uint8, "c", offset=8 + n)      # "c": writes stay in memory
+    out = {}
+    for k, v in head.items():
+        if v["dtype"] != "F32":
+            raise ValueError(f"{path}: {k} is {v['dtype']}, only F32 is supported")
+        i, j = v["data_offsets"]
+        out[k] = torch.from_numpy(raw[i:j]).view(torch.float32).reshape(v["shape"])
+    return out
+
+
+def load_mirror_backbone(backbone, path, shuffle=False, seed=0):
+    """Copy the frame and global blocks of the HunyuanWorld-Mirror checkpoint
+    ``path`` (model.safetensors) into a ``mirror`` backbone; strict.
+
+    ``shuffle``: permute the entries of every tensor. This keeps each tensor's
+    distribution but nothing that was learned: the control for pretraining."""
+    names = {"attn.qkv": "qkv", "attn.proj": "proj", "attn.q_norm": "q_norm",
+             "attn.k_norm": "k_norm", "norm1": "norm1", "norm2": "norm2",
+             "mlp.fc1": "mlp.0", "mlp.fc2": "mlp.2", "ls1.gamma": "scale1", "ls2.gamma": "scale2"}
+    want = {k.replace("qkv.base.", "qkv."): v for k, v in backbone.state_dict().items()
+            if ".lora_" not in k}
+    gen = torch.Generator().manual_seed(seed)
+    with torch.no_grad():
+        for src, t in sorted(_read_safetensors(path).items()):
+            part = src.split(".")
+            if part[0] != "visual_geometry_transformer" or part[1] not in ("frame_blocks",
+                                                                          "global_blocks"):
+                continue
+            rest = ".".join(part[3:])
+            old = next(n for n in names if rest == n or rest.startswith(n + "."))
+            side = "local_blocks" if part[1] == "frame_blocks" else "global_blocks"
+            dst = want.pop(f"{side}.{part[2]}.{names[old]}{rest[len(old):]}")
+            if t.shape != dst.shape:
+                raise ValueError(f"{src}: {tuple(t.shape)}, expected {tuple(dst.shape)}")
+            if shuffle:
+                t = t.flatten()[torch.randperm(t.numel(), generator=gen)].reshape(t.shape)
+            dst.copy_(t)
+    if want:
+        raise ValueError(f"not in {path}: {sorted(want)[:5]} ...")
 
 
 # ------------------------------------------------------------------------ head
@@ -290,8 +382,8 @@ class GeoWMNet(nn.Module):
     def __init__(self, num_ant, num_sym=14, num_sub=48, patch=(1, 1), d_model=384,
                  num_heads=6, num_stages=24, num_geo_tokens=256, geo_group_size=32,
                  head_channels=32, num_experts=5, grid_size=None, grid_patch=14,
-                 grad_checkpoint=False, ant_shape=None, beam_domain=False,
-                 ant_patch=(1, 1, 1)):
+                 grad_checkpoint=False, mirror=False, lora_rank=0, lora_alpha=32,
+                 ant_shape=None, beam_domain=False, ant_patch=(1, 1, 1)):
         super().__init__()
         pt, pf = patch
         if ant_shape is None:
@@ -323,7 +415,9 @@ class GeoWMNet(nn.Module):
         self.type_embed = nn.Parameter(0.02 * torch.randn(3 if grid_size else 2, d_model))
         self.geo = GeoTokenizer(d_model, num_geo_tokens, geo_group_size)
         self.grid = GridTokenizer(d_model, grid_size, grid_patch) if grid_size else None
-        self.backbone = WorldModelBackbone(d_model, num_heads, num_stages, grad_checkpoint)
+        self.backbone = WorldModelBackbone(d_model, num_heads, num_stages, grad_checkpoint,
+                                           mirror, lora_rank, lora_alpha)
+        self._mirror = bool(mirror)
         self.head = CSIHead(2 * d_model, self.patch, head_channels, num_experts, apt)
         t, f = torch.meshgrid(torch.arange(self.nt), torch.arange(self.nf), indexing="ij")
         self.register_buffer("_pos", torch.stack([t, f], -1).reshape(-1, 2), persistent=False)
@@ -372,11 +466,17 @@ class GeoWMNet(nn.Module):
             csi = torch.cat([self._beams(csi[:, :, :2]), csi[:, :, 2:]], 2)
         csi = csi[:, self._order]
         tok = self.tokenize_csi(csi)
-        pos = self._pos.repeat(g, 1)
+        # HunyuanWorld-Mirror counts patches from 1; (0, 0) is for tokens without a position
+        pos = self._pos.repeat(g, 1) + int(self._mirror)
         if points is not None:
             geo = self.tokenize_geo(points, groups, grid)
             tok = torch.cat([tok, geo[None].expand(b, -1, -1)], 1)          # Eq. (13)
-            pos = torch.cat([pos, pos.new_zeros(geo.shape[0], 2)])
+            pos_geo = pos.new_zeros(geo.shape[0], 2)
+            if self._mirror and self.grid is not None:
+                m = self.grid.grid_size // self.grid.patch
+                i = torch.arange(m * m, device=pos.device)
+                pos_geo[-m * m:] = torch.stack([i // m, i % m], -1) + 1
+            pos = torch.cat([pos, pos_geo])
         out = self.backbone(tok, g, n_csi, rope_table(pos, self.head_dim))
         z = out[:, :g * n_csi].reshape(b * g, n_csi, -1)                    # Eq. (20)
         y = self.head(z, csi.flatten(0, 1), self.nt, self.nf)
