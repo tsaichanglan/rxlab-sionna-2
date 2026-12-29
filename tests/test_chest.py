@@ -45,7 +45,8 @@ def test_train_and_compare(rt_root, tmp_path):  # noqa: F811
     W.save_weights(task.est._net, geowm.weights_path(_params().label, tmp_path))
     rows = compare("g.cfg", ["ara", "chea", "geowm"], [10.], batches=2, batch_size=1,
                    device="cpu", weights_dir=tmp_path, out=tmp_path / "n.csv")
-    r = {x["estimator"]: x["nmse_db"] for x in rows}
+    r = {x["estimator"]: x["nmse_db"] for x in rows if x["site"] == "all"}
     assert set(r) == {"ls_lin", "ara", "chea", "geowm", "geowm_no_cloud", "geowm_wrong_cloud"}
     assert r["geowm"] == pytest.approx(r["ls_lin"], abs=1e-2)        # untrained: no correction
-    assert len(list(csv.DictReader(open(tmp_path / "n.csv")))) == 6
+    assert len(list(csv.DictReader(open(tmp_path / "n.csv")))) == 12
+    assert {x["site"] for x in rows} == {"all", "s1"}

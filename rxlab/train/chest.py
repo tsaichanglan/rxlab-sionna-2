@@ -181,7 +181,9 @@ def _denoise(est, h):
 @torch.no_grad()
 def compare(config_name, models, snrs, batches=50, batch_size=8, seed=4321, device=None,
             weights_dir=None, out=None):
-    """Rows (snr_db, estimator, nmse_db, ci95_db) on the evaluation sites.
+    """Rows (site, snr_db, estimator, nmse_db, ci95_db, batches) on the evaluation
+    sites; site "all" pools them. The number of batches per site is random. ``out``:
+    CSV file; the squared errors per batch go to the .npz of the same name.
     ``ci95_db``: half width of the 95% interval from the spread over the batches."""
     import numpy as np
 
@@ -203,12 +205,13 @@ def compare(config_name, models, snrs, batches=50, batch_size=8, seed=4321, devi
             nets[m], net = build(task, m)
             load(net, m)
     n = len(task.clouds)
-    rows = []
+    rows, raw = [], {"sites": np.array([Path(p).stem for p in sites])}
     for snr in snrs:
-        err, ref = {}, []
+        err, ref, at = {}, [], []
         for _ in range(batches):
             cl, h = task.batch(batch_size, float(snr))
             ref.append(h.abs().square().sum().item())
+            at.append(task.site)
 
             def add(name, h_hat):
                 err.setdefault(name, []).append((h_hat - h).abs().square().sum().item())
@@ -222,20 +225,32 @@ def compare(config_name, models, snrs, batches=50, batch_size=8, seed=4321, devi
                                     ("geowm_wrong_cloud", (i + 1) % n)):
                         task.use_cloud(c)
                         add(name, task.est.refine(*cl)[0])
-        r = np.array(ref)
-        for name, e in err.items():
-            e = np.array(e)
-            q = e.sum() / r.sum()
-            se = np.sqrt(((e - q * r) ** 2).sum() / max(len(r) - 1, 1) * len(r)) / r.sum()
-            rows.append(dict(snr_db=float(snr), estimator=name,
-                             nmse_db=round(10 * math.log10(q), 3),
-                             ci95_db=round(10 / math.log(10) * 1.96 * se / q, 3)))
+        ref, at = np.array(ref), np.array(at)
+        raw.update({f"{snr:g}/{k}": np.array(v)
+                    for k, v in dict(err, power=ref, site=at).items()})
+        for site in ("all", *range(n)):
+            sel = np.full(len(at), True) if site == "all" else at == site
+            if not sel.any():
+                continue
+            r = ref[sel]
+            for name, e in err.items():
+                e = np.array(e)[sel]
+                q = e.sum() / r.sum()
+                se = (np.sqrt(((e - q * r) ** 2).sum() / (len(r) - 1) * len(r)) / r.sum()
+                      if len(r) > 1 else float("nan"))
+                rows.append(dict(site=site if site == "all" else Path(sites[site]).stem,
+                                 snr_db=float(snr), estimator=name,
+                                 nmse_db=round(10 * math.log10(q), 3),
+                                 ci95_db=round(10 / math.log(10) * 1.96 * se / q, 3),
+                                 batches=len(r)))
         print(f"{snr:6.1f} dB  " + "  ".join(
-            f"{x['estimator']} {x['nmse_db']:.2f}" for x in rows if x["snr_db"] == snr),
+            f"{x['estimator']} {x['nmse_db']:.2f}" for x in rows
+            if x["snr_db"] == snr and x["site"] == "all"),
             flush=True)
     if out:
         out = Path(out)
         out.parent.mkdir(parents=True, exist_ok=True)
+        np.savez(out.with_suffix(".npz"), **raw)            # paired per-batch errors
         with open(out, "w", newline="") as f:
             wr = csv.DictWriter(f, list(rows[0]))
             wr.writeheader()
