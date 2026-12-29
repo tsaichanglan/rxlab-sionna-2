@@ -98,8 +98,9 @@ All in `rxlab/_torch/geo_wm_estimator.py`.
 ### 2.4 Variant with a height grid (`geowm_4x2_grid.cfg`)
 
 Sections 2.1 to 2.3 describe `geowm_4x2.cfg`, the configuration of the pilot.
-This variant follows the EMWM tokenization more closely. It has been trained
-only for a 300-step smoke test, so there are no results yet.
+This variant follows the EMWM tokenization more closely. Its 4,000-step
+run was stopped near step 1,700 (`logs/train/geowm_4x2_grid_4000`, checkpoint at
+step 1,000), so there is no final result yet.
 
 | Input | Tokenization | Tokens |
 |---|---|---|

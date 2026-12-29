@@ -7,24 +7,32 @@ the BS (ChannelFM-GT, arXiv:2612.12853, Eqs. (3)-(4)), read from a geo config::
     DMRS CSI (LS or Wiener) -> CSI tokenization --+
                                                   +-> 24 x (local, global) -> CSI head -> H
     point cloud [N_pc, 5]   -> geo tokenization --+
+    height grid [n * n, 5]  -> 14 x 14 patches ---+   (optional)
 
 Shapes, with B' = batch x users (x frequency windows), A BS antennas:
 
 ==================  =======================================================
 CSI input           ``[B', A, 4, S, F]`` Re, Im, pilot mask, log10 error var.
 CSI tokens          ``[B', A * (S/pt) * (F/pf), d]``
-geo tokens          ``[N_g, d]`` (one cloud per BS, shared by the batch)
+geo tokens          ``[N_g (+ (n/14)^2), d]`` (one site per BS, shared by the batch)
 backbone output     ``[B', N, 2d]`` = [local ; global] of the last stage
 head output         ``[B', A, 3, S, F]`` correction (Re, Im), log err_var ratio
 ==================  =======================================================
 
-Differences from the EMWM: tokens are patches of pt symbols x pf subcarriers
-(one frequency-domain cover-code pair) instead of single entries; the pilot
+As in the EMWM (Eq. (12)), every CSI entry is one token (``patch=(1, 1)``), and
+only the image-like input is cut into patches: with ``grid_size=518`` the height
+grid of the site (:func:`rxlab.data.rt.scene_grid`) takes the place of a 518 x
+518 camera image and gives 37 x 37 = 1369 tokens. It holds no walls, so the point
+cloud stays as a second geometry input. ``patch=(2, 4)`` groups the CSI entries
+of pt symbols x pf subcarriers instead, which is cheaper.
+
+Differences from the EMWM: the pilot
 mask and the error variance are extra input channels; the head predicts a
 correction to the classical estimate, zero at initialisation, so an untrained
 network returns the LS/Wiener estimate; no depth head, no LoRA (the backbone is
 trained from scratch). The EMWM does not say how tokens are grouped for local
-attention; here each BS antenna is a group and the geometry is one more.
+attention; here each BS antenna is a group and the geometry (cloud and grid
+together) is one more.
 
 The UE position is not known and not an input.
 """
@@ -35,10 +43,16 @@ import torch
 import torch.nn.functional as F
 from sionna.phy.nr import PUSCHLSChannelEstimator
 from torch import nn
+from torch.utils.checkpoint import checkpoint
 
 __all__ = ["GeoWMNet", "GeoWMChannelEstimator", "farthest_point_groups"]
 
 NUM_CSI_CHANNELS = 4
+
+
+def _material(sigma, eps):
+    """Network features of a material; sigma spans 0 .. 1e7 S/m (metal), eps 1 .. ~30."""
+    return torch.stack([torch.log10(sigma + 1e-4) / 4.0, torch.log2(eps) / 2.0], -1)
 
 
 # ---------------------------------------------------------------- tokenization
@@ -81,18 +95,50 @@ class GeoTokenizer(nn.Module):
     def groups(self, points):
         return farthest_point_groups(points[:, :3], self.num_groups, self.group_size)
 
+    def embed_position(self, xyz):
+        """Positions [G, 3] in metres relative to the BS -> [G, d]."""
+        c = xyz / self._scale
+        ang = (c[..., None] * self._freqs).flatten(1)
+        return self.center_mlp(torch.cat([c, c.norm(dim=-1, keepdim=True),
+                                          ang.sin(), ang.cos()], -1))
+
     def forward(self, points, groups=None):
         idx, knn = groups if groups is not None else self.groups(points)
-        xyz = points[:, :3] / self._scale
-        # sigma spans 0 .. 1e7 S/m (metal), eps 1 .. ~30
-        mat = torch.stack([torch.log10(points[:, 3] + 1e-4) / 4.0,
-                           torch.log2(points[:, 4]) / 2.0], -1)
-        c = xyz[idx]
-        local = (xyz[knn] - c[:, None]) * 10.0
+        xyz = points[:, :3]
+        mat = _material(points[:, 3], points[:, 4])
+        local = (xyz[knn] - xyz[idx][:, None]) * (10.0 / self._scale)
         feat = self.point_mlp(torch.cat([local, mat[knn]], -1)).amax(1)
-        ang = (c[..., None] * self._freqs).flatten(1)
-        cen = torch.cat([c, c.norm(dim=-1, keepdim=True), ang.sin(), ang.cos()], -1)
-        return self.norm(feat + self.center_mlp(cen))
+        return self.norm(feat + self.embed_position(xyz[idx]))
+
+
+class GridTokenizer(nn.Module):
+    """Height grid [n * n, 5] (rows as in :func:`rxlab.data.rt.scene_grid`) ->
+    [(n / patch)^2, d]: one linear projection per patch x patch cells, the image
+    tokenization of the EMWM (Eqs. (9)-(10)) with channels height, sigma, eps."""
+
+    def __init__(self, d_model, grid_size=518, patch=14, height_scale=20.0):
+        super().__init__()
+        if grid_size % patch:
+            raise ValueError(f"grid_size {grid_size} is not a multiple of grid_patch {patch}")
+        self.grid_size, self.patch = int(grid_size), int(patch)
+        self.num_tokens = (self.grid_size // self.patch) ** 2
+        self._scale = float(height_scale)
+        self.proj = nn.Conv2d(3, d_model, self.patch, stride=self.patch)
+        self.norm = nn.LayerNorm(d_model)
+
+    def prepare(self, grid):
+        """-> image [3, n, n] and patch centres [(n / patch)^2, 3] (mean position)."""
+        n = self.grid_size
+        if grid.ndim != 2 or tuple(grid.shape) != (n * n, 5):
+            raise ValueError(f"height grid must be [{n * n}, 5], got {tuple(grid.shape)}")
+        g = grid.reshape(n, n, 5)
+        img = torch.cat([g[..., 2:3] / self._scale, _material(g[..., 3], g[..., 4])], -1)
+        cen = F.avg_pool2d(g[..., :3].permute(2, 0, 1), self.patch).flatten(1).T
+        return img.permute(2, 0, 1), cen
+
+    def forward(self, prepared, embed_position):
+        img, cen = prepared
+        return self.norm(self.proj(img[None])[0].flatten(1).T + embed_position(cen))
 
 
 # -------------------------------------------------------------------- backbone
@@ -137,8 +183,9 @@ class WorldModelBackbone(nn.Module):
     """``num_stages`` x (local block, global block); returns the CSI and geo
     tokens' [local ; global] features of the last stage (EMWM Eq. (16))."""
 
-    def __init__(self, d_model, num_heads, num_stages=24):
+    def __init__(self, d_model, num_heads, num_stages=24, grad_checkpoint=False):
         super().__init__()
+        self._ckpt = bool(grad_checkpoint)      # less memory, about one more forward pass
         self.local_blocks = nn.ModuleList(Block(d_model, num_heads) for _ in range(num_stages))
         self.global_blocks = nn.ModuleList(Block(d_model, num_heads) for _ in range(num_stages))
         for m in self.modules():
@@ -155,11 +202,18 @@ class WorldModelBackbone(nn.Module):
         nc = num_ant * num_csi
         r_ant = tuple(r[:num_csi] for r in rope)
         r_geo = tuple(r[nc:] for r in rope)
-        loc = x
-        for local, glob in zip(self.local_blocks, self.global_blocks):
+
+
+        def stage(local, glob, x):
             csi = local(x[:, :nc].reshape(b * num_ant, num_csi, d), r_ant).reshape(b, nc, d)
             loc = torch.cat([csi, local(x[:, nc:], r_geo)], 1) if n > nc else csi
-            x = glob(loc, rope)
+            return loc, glob(loc, rope)
+        loc = x
+        for blocks in zip(self.local_blocks, self.global_blocks):
+            if self._ckpt and torch.is_grad_enabled():
+                loc, x = checkpoint(stage, *blocks, x, use_reentrant=False)
+            else:
+                loc, x = stage(*blocks, x)
         return torch.cat([loc, x], -1)
 
 
@@ -226,9 +280,10 @@ class CSIHead(nn.Module):
 # --------------------------------------------------------------------- network
 
 class GeoWMNet(nn.Module):
-    def __init__(self, num_ant, num_sym=14, num_sub=48, patch=(2, 4), d_model=384,
+    def __init__(self, num_ant, num_sym=14, num_sub=48, patch=(1, 1), d_model=384,
                  num_heads=6, num_stages=24, num_geo_tokens=256, geo_group_size=32,
-                 head_channels=32, num_experts=5):
+                 head_channels=32, num_experts=5, grid_size=None, grid_patch=14,
+                 grad_checkpoint=False):
         super().__init__()
         pt, pf = patch
         if num_sym % pt or num_sub % pf:
@@ -242,9 +297,11 @@ class GeoWMNet(nn.Module):
         self.csi_embed = nn.Linear(NUM_CSI_CHANNELS * pt * pf, d_model)
         self.pos_grid = nn.Parameter(0.02 * torch.randn(1, 1, self.nt * self.nf, d_model))
         self.pos_ant = nn.Parameter(0.02 * torch.randn(1, self.num_ant, 1, d_model))
-        self.type_embed = nn.Parameter(0.02 * torch.randn(2, d_model))
+        # CSI, cloud (, grid)
+        self.type_embed = nn.Parameter(0.02 * torch.randn(3 if grid_size else 2, d_model))
         self.geo = GeoTokenizer(d_model, num_geo_tokens, geo_group_size)
-        self.backbone = WorldModelBackbone(d_model, num_heads, num_stages)
+        self.grid = GridTokenizer(d_model, grid_size, grid_patch) if grid_size else None
+        self.backbone = WorldModelBackbone(d_model, num_heads, num_stages, grad_checkpoint)
         self.head = CSIHead(2 * d_model, self.patch, head_channels, num_experts)
         t, f = torch.meshgrid(torch.arange(self.nt), torch.arange(self.nf), indexing="ij")
         self.register_buffer("_pos", torch.stack([t, f], -1).reshape(-1, 2), persistent=False)
@@ -257,15 +314,26 @@ class GeoWMNet(nn.Module):
         z = self.csi_embed(x.reshape(b, a, self.nt * self.nf, c * pt * pf))
         return (z + self.pos_grid + self.pos_ant + self.type_embed[0]).flatten(1, 2)
 
-    def forward(self, csi, points=None, groups=None):
-        """``csi`` [B, A, 4, S, F]; ``points`` [N_pc, 5] or None (no geometry)
-        -> [B, A, 3, S, F]."""
+    def tokenize_geo(self, points, groups=None, grid=None):
+        """Cloud tokens, then the grid tokens if the network has a grid input:
+        [N_g (+ num_grid_tokens), d]. ``grid``: output of ``self.grid.prepare``."""
+        if (self.grid is None) != (grid is None):
+            raise ValueError("a height grid is needed for, and only for, a network with "
+                             "grid_size")
+        geo = self.geo(points, groups) + self.type_embed[1]
+        if grid is None:
+            return geo
+        return torch.cat([geo, self.grid(grid, self.geo.embed_position) + self.type_embed[2]])
+
+    def forward(self, csi, points=None, groups=None, grid=None):
+        """``csi`` [B, A, 4, S, F]; ``points`` [N_pc, 5] or None (no geometry);
+        ``grid``: see :meth:`tokenize_geo` -> [B, A, 3, S, F]."""
         b, a = csi.shape[:2]
         n_csi = self.nt * self.nf
         tok = self.tokenize_csi(csi)
         pos = self._pos.repeat(a, 1)
         if points is not None:
-            geo = self.geo(points, groups) + self.type_embed[1]
+            geo = self.tokenize_geo(points, groups, grid)
             tok = torch.cat([tok, geo[None].expand(b, -1, -1)], 1)          # Eq. (13)
             pos = torch.cat([pos, pos.new_zeros(geo.shape[0], 2)])
         out = self.backbone(tok, a, n_csi, rope_table(pos, self.head_dim))
@@ -284,12 +352,14 @@ class GeoWMChannelEstimator(PUSCHLSChannelEstimator):
     corrects the output of ``interpolator`` (an LMMSE interpolator).
 
     The band is processed in windows of ``window_prb`` PRB. ``points`` is the
-    cloud of the geo config; :meth:`set_environment` changes it.
+    cloud of the geo config and ``grid`` its height grid [n * n, 5], for a network
+    with ``grid_size``; :meth:`set_environment` changes them.
     """
 
     def __init__(self, resource_grid, dmrs_length, dmrs_additional_position,
                  num_cdm_groups_without_data, num_rx_ant, points=None, csi_input="ls",
-                 interpolator=None, window_prb=4, max_windows=256, net_kwargs=None, **kwargs):
+                 interpolator=None, window_prb=4, max_windows=256, net_kwargs=None, grid=None,
+                 **kwargs):
         if csi_input not in ("ls", "wiener"):
             raise ValueError(f"csi_input must be 'ls' or 'wiener', got {csi_input!r}")
         if (csi_input == "wiener") != (interpolator is not None):
@@ -312,30 +382,39 @@ class GeoWMChannelEstimator(PUSCHLSChannelEstimator):
         self._starts = starts
         self._net = GeoWMNet(num_ant=num_rx_ant, num_sym=self._num_sym, num_sub=self._win,
                              **(net_kwargs or {})).to(self.device)
-        self._points = self._groups = None
-        self._group_cache = {}
-        self.set_environment(points)
+        self._env = (None, None, None)          # points, their groups, prepared grid
+        self._env_cache = {}
+        self.set_environment(points, grid=grid)
 
-    def set_environment(self, points, key=None):
-        """Use the cloud ``points`` [N_pc, 5] (None: no geometry). The grouping is
-        kept per ``key`` so that switching between sites is cheap."""
+    def set_environment(self, points, key=None, grid=None):
+        """Use the cloud ``points`` [N_pc, 5] and, for a network with ``grid_size``,
+        the height grid ``grid`` [n * n, 5] (``points`` None: no geometry at all).
+        The prepared input is kept per ``key``, so switching sites is cheap."""
         if points is None:
-            self._points = self._groups = None
+            self._env = (None, None, None)
             return
-        if key is None or key not in self._group_cache:
-            p = torch.as_tensor(points, dtype=torch.float32, device=self._net.pos_ant.device)
-            entry = (p, self._net.geo.groups(p))
-            if key is None:
-                self._points, self._groups = entry
-                return
-            self._group_cache[key] = entry
-        self._points, self._groups = self._group_cache[key]
+        if key is not None and key in self._env_cache:
+            self._env = self._env_cache[key]
+            return
+        net = self._net
+        if (net.grid is None) != (grid is None):
+            raise ValueError("a height grid is needed for, and only for, a network with "
+                             "grid_size")
+
+        def tensor(v):
+            return torch.as_tensor(v, dtype=torch.float32, device=net.pos_ant.device)
+        p = tensor(points)
+        self._env = (p, net.geo.groups(p),
+                     None if grid is None else net.grid.prepare(tensor(grid)))
+        if key is not None:
+            self._env_cache[key] = self._env
 
     def _environment(self, device):
-        if self._points is not None and self._points.device != device:
-            self._points = self._points.to(device)
-            self._groups = tuple(g.to(device) for g in self._groups)
-        return self._points, self._groups
+        p, grp, grid = self._env
+        if p is not None and p.device != device:
+            self._env = (p.to(device), tuple(g.to(device) for g in grp),
+                         None if grid is None else tuple(g.to(device) for g in grid))
+        return self._env
 
     def _pilot_grid(self, v):
         """[..., T, S, P] at the pilots -> [..., T, S, sym, sub], zeros elsewhere."""
@@ -366,11 +445,11 @@ class GeoWMChannelEstimator(PUSCHLSChannelEstimator):
         return h_base, ev_base, csi.float(), scale
 
     def _run_net(self, csi):
-        pts, grp = self._environment(csi.device)
+        env = self._environment(csi.device)
         w = self._win
         x = torch.stack([csi[..., s:s + w] for s in self._starts], 1).flatten(0, 1)
         chunks = [x] if torch.is_grad_enabled() else x.split(self._max_windows)
-        out = torch.cat([self._net(c, pts, grp).float() for c in chunks])
+        out = torch.cat([self._net(c, *env).float() for c in chunks])
         out = out.unflatten(0, (-1, len(self._starts)))
         if len(self._starts) == 1:
             return out[:, 0]

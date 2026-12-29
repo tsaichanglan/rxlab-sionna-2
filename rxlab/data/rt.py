@@ -10,6 +10,12 @@ draws BS sites in a Sionna RT scene and writes, per site,
 * ``assets/data/rt/<scene>_<i>_<A>ant.npz``: uplink paths of random outdoor UEs
   to that BS, read by :class:`rxlab._torch.rt_channel.RTChannel`.
 
+``rxlab geo assets/config/geo/munich_00.yaml --grid 518`` instead writes the
+geometry in front of an existing site's array to
+``assets/data/geo/<name>_grid518.npz``: a dense height grid (:func:`scene_grid`)
+and a cloud of the UE sector for the walls. Nothing is traced, and the geo config
+is not changed.
+
 Both come from the same scene, so the cloud describes the channel. UE positions
 are used for tracing only; they are not stored in the geo config and never
 reach the receiver.
@@ -24,12 +30,32 @@ import numpy as np
 
 from rxlab.config.geo import GeoConfig, load_geo_config, save_geo_config
 
-__all__ = ["paths_file", "scene_cloud", "make_site", "trace_paths", "main"]
+__all__ = ["paths_file", "grid_file", "load_grid", "scene_cloud", "scene_grid",
+           "make_site", "trace_paths", "main"]
+
+
+SECTOR_DEG = 60.0       # UEs are within +- this angle of the boresight
 
 
 def paths_file(geo_path, num_rx_ant):
     from rxlab._torch import paths
     return Path(paths.DATA_DIR) / "rt" / f"{Path(geo_path).stem}_{num_rx_ant}ant.npz"
+
+
+def grid_file(geo_path, n):
+    from rxlab._torch import paths
+    return Path(paths.DATA_DIR) / "geo" / f"{Path(geo_path).stem}_grid{n}.npz"
+
+
+def load_grid(geo_path, n):
+    """(cloud [N_pc, 5], height grid [n * n, 5]) in front of a geo config's BS."""
+    fn = grid_file(geo_path, n)
+    if not fn.exists():
+        raise FileNotFoundError(f"{fn} not found; run `rxlab geo {geo_path} --grid {n}`")
+    with np.load(fn) as d:
+        if "cloud" not in d:
+            raise ValueError(f"{fn} has an old format; run `rxlab geo {geo_path} --grid {n}`")
+        return d["cloud"], d["grid"]
 
 
 def _load(scene_name, frequency):
@@ -66,9 +92,10 @@ def _to_bs_frame(p, bs, yaw):
     return np.stack([c * d[:, 0] + s * d[:, 1], -s * d[:, 0] + c * d[:, 1], d[:, 2]], -1)
 
 
-def scene_cloud(sc, bs, yaw, num_points, radius, rng):
+def scene_cloud(sc, bs, yaw, num_points, radius, rng, sector_deg=180.0):
     """[num_points, 5] cloud, uniform over the building/obstacle surfaces within
-    ``radius`` (horizontal) of the BS. The ground plane is left out."""
+    ``radius`` (horizontal) of the BS and ``sector_deg`` of its boresight (default:
+    all around). The ground plane is left out."""
     import mitsuba as mi
     objs = [o for o in sc.objects.values() if not _is_ground(o)]
     area = np.array([_first(o.mi_mesh.surface_area()) for o in objs])
@@ -82,16 +109,54 @@ def scene_cloud(sc, bs, yaw, num_points, radius, rng):
             ps = o.mi_mesh.sample_position(mi.Float(0.), mi.Point2f(u[0], u[1]))
             p = np.stack([np.asarray(ps.p.x), np.asarray(ps.p.y), np.asarray(ps.p.z)], -1)
             p = p[np.hypot(p[:, 0] - bs[0], p[:, 1] - bs[1]) < radius]
+            p = _to_bs_frame(p, bs, yaw)
+            p = p[np.abs(np.arctan2(p[:, 1], p[:, 0])) <= np.deg2rad(sector_deg)]
             m = o.radio_material
             mat = [_first(m.conductivity), _first(m.relative_permittivity)]
-            out.append(np.concatenate([_to_bs_frame(p, bs, yaw),
-                                       np.tile(mat, (len(p), 1))], 1))
+            out.append(np.concatenate([p, np.tile(mat, (len(p), 1))], 1))
         if sum(map(len, out)) >= num_points:
             break
     p = np.concatenate(out)
     if len(p) < num_points:
-        raise RuntimeError(f"only {len(p)} surface points within {radius} m of the BS")
+        raise RuntimeError(f"only {len(p)} surface points within {radius} m and "
+                           f"{sector_deg} degrees of the BS boresight")
     return p[rng.permutation(len(p))[:num_points]].astype(np.float32)
+
+
+def scene_grid(sc, site, n):
+    """[n * n, 5] cloud: the topmost surface at every node of an n x n grid.
+
+    The grid is a square in front of the array, in the BS frame: x (boresight)
+    from 0 to 2 r, y from -r to r with r = ``site["radius"]``. It contains the
+    sector in which :func:`trace_paths` puts the UEs; nothing behind the BS. Row
+    ``i * n + j`` is x index i, y index j (cell centres). Unlike :func:`scene_cloud`
+    it includes the ground, and only what is visible from above: no facades, nothing
+    under a roof or bridge. Nodes outside the scene
+    get the ground height and the material of the ground."""
+    import mitsuba as mi
+    bs, yaw, r = np.asarray(site["bs_position"]), site["yaw"], site["radius"]
+    ax = (np.arange(n) + 0.5) / n * 2 * r
+    x, y = (g.ravel() for g in np.meshgrid(ax, ax - r, indexing="ij"))
+    c, s = np.cos(yaw), np.sin(yaw)
+    o = mi.Point3f((bs[0] + c * x - s * y).astype(np.float32),
+                   (bs[1] + s * x + c * y).astype(np.float32),
+                   np.full(n * n, 1e3, np.float32))
+    si = sc.mi_scene.ray_intersect(mi.Ray3f(o, mi.Vector3f(0, 0, -1)))
+    hit = np.asarray(si.is_valid())
+    z = np.where(hit, np.asarray(si.p.z), 0.0)
+    mat = np.full((n * n, 2), np.nan)
+    ground = None
+    for obj in sc.objects.values():
+        m = obj.radio_material
+        v = [_first(m.conductivity), _first(m.relative_permittivity)]
+        mat[hit & np.asarray(si.shape == mi.ShapePtr(obj.mi_mesh))] = v
+        if _is_ground(obj):
+            ground = v
+    if ground is not None:
+        mat[~hit] = ground
+    if np.isnan(mat).any():
+        raise RuntimeError("grid nodes without a radio material")
+    return np.column_stack([x, y, z - bs[2], mat]).astype(np.float32)
 
 
 def make_site(sc, scene_name, name, rng, frequency, num_points=4096, radius=200.0,
@@ -120,7 +185,7 @@ def _unit(a):
 
 
 def trace_paths(sc, site, num_ue, num_rx_ant, num_tx_ant, rng, max_depth=4, max_paths=32,
-                chunk=250, ue_height=1.5, sector_deg=60.0, diffraction=True):
+                chunk=250, ue_height=1.5, sector_deg=SECTOR_DEG, diffraction=True):
     """Uplink paths of ``num_ue`` random outdoor UEs in the BS sector: dict of
     ``a`` [N, A, ntx, P] complex, ``tau`` [N, P] s, ``k`` [N, P, 3] unit
     direction from the UE towards each path. Traced BS -> UE (reciprocity)."""
@@ -191,6 +256,8 @@ def main(argv=None):
     a.add_argument("--num-sites", type=int, default=1)
     a.add_argument("--start", type=int, default=0, help="index of the first site (file name)")
     a.add_argument("--num-points", type=int, default=4096, help="N_pc")
+    a.add_argument("--grid", type=int, metavar="N", help="with an existing geo config: write "
+                   "its N x N height grid and sector cloud, and stop")
     a.add_argument("--num-ue", type=int, default=2000)
     a.add_argument("--num-rx-ant", type=int, default=4, help="BS antennas")
     a.add_argument("--num-tx-ant", type=int, default=2, help="UE antenna ports")
@@ -198,6 +265,8 @@ def main(argv=None):
     a.add_argument("--radius", type=float, default=200.0)
     a.add_argument("--seed", type=int, default=0)
     args = a.parse_args(argv)
+    if args.grid is not None and (args.grid < 1 or not args.scene.endswith(".yaml")):
+        a.error("--grid needs a positive size and an existing geo config (.yaml)")
     rng = np.random.default_rng(args.seed)
 
     def trace(sc, geo, path):
@@ -214,7 +283,19 @@ def main(argv=None):
         geo = load_geo_config(path)
         if not geo.site:
             raise SystemExit(f"{path} has no site: block, so its paths cannot be traced")
-        return trace(_load(geo.site["scene"], geo.site["frequency"]), geo, path)
+        sc = _load(geo.site["scene"], geo.site["frequency"])
+        if args.grid:
+            s = geo.site
+            grid = scene_grid(sc, s, args.grid)
+            cloud = scene_cloud(sc, s["bs_position"], s["yaw"], args.num_points,
+                                s["radius"], rng, SECTOR_DEG)
+            out = grid_file(path, args.grid)
+            out.parent.mkdir(parents=True, exist_ok=True)
+            np.savez_compressed(out, grid=grid, cloud=cloud)
+            print(f"{path.name}: {len(grid)} grid + {len(cloud)} cloud points, "
+                  f"{2 * geo.site['radius'] / args.grid:.2f} m spacing -> {out}")
+            return None
+        return trace(sc, geo, path)
     sc = _load(args.scene, args.frequency)
     done = i = 0
     while done < args.num_sites:

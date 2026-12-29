@@ -1,5 +1,6 @@
 """Geometry-aware estimator, geo configs and the ray-tracing channel (CPU)."""
 
+import ast
 import os
 
 os.environ.setdefault("CUDA_VISIBLE_DEVICES", "")
@@ -11,7 +12,7 @@ import torch
 from rxlab.config.geo import GeoConfig, load_geo_config, save_geo_config
 from rxlab.config.presets import legacy_recipe, preset
 
-NET = dict(d_model=32, num_heads=2, num_stages=2, num_geo_tokens=16, geo_group_size=8,
+NET = dict(patch=(2, 4), d_model=32, num_heads=2, num_stages=2, num_geo_tokens=16, geo_group_size=8,
            head_channels=8, num_experts=2)
 FREQ = 2.14e9
 
@@ -108,7 +109,8 @@ def test_default_dimensions():
     with torch.device("meta"):
         n = GeoWMNet(num_ant=4)
     assert len(n.backbone.local_blocks) == len(n.backbone.global_blocks) == 24
-    assert n.num_ant * n.nt * n.nf == 336 and n.geo.num_groups == 256
+    assert n.num_ant * n.nt * n.nf == 4 * 14 * 48 and n.geo.num_groups == 256
+    assert n.grid is None
 
 
 def test_net_shapes_zero_init_and_token_layout():
@@ -144,6 +146,63 @@ def test_output_depends_on_cloud_not_on_point_order():
     assert diff(p[torch.randperm(len(p))]) < 1e-10
     assert diff(torch.from_numpy(_cloud(seed=9)).double()) > 1e-7
     assert diff(None) > 1e-7
+
+
+def _grid(n, seed=0):
+    """Height grid in the layout of rxlab.data.rt.scene_grid."""
+    ax = (np.arange(n) + 0.5) / n * 400 - 200
+    x, y = (g.ravel() for g in np.meshgrid(ax + 200, ax, indexing="ij"))
+    r = np.random.default_rng(seed)
+    return np.column_stack([x, y, r.uniform(-12, 14, n * n), r.uniform(0, 1, n * n),
+                            r.uniform(1, 8, n * n)]).astype(np.float32)
+
+
+def test_config_with_grid_has_one_token_per_csi_entry_and_1369_grid_patches():
+    from rxlab._torch.geo_wm_estimator import GeoWMNet
+    from rxlab._torch import paths
+    line = next(s for s in open(os.path.join(paths.CONFIG_DIR, "geowm_4x2_grid.cfg"))
+                if s.startswith("geowm_net"))
+    kw = ast.literal_eval(line.split("=", 1)[1].strip())
+    with torch.device("meta"):
+        n = GeoWMNet(num_ant=4, **kw)
+    assert n.patch == (1, 1) and n.nt * n.nf == 14 * 48
+    assert n.grid.num_tokens == 1369 and n.geo.num_groups == 256
+
+
+def test_unpatched_csi_token_is_one_entry_and_grid_token_is_one_patch():
+    from rxlab._torch.geo_wm_estimator import GeoWMNet
+    torch.manual_seed(0)
+    net = GeoWMNet(num_ant=4, **dict(NET, patch=(1, 1), grid_size=28, grid_patch=7))
+    x = torch.randn(2, 4, 4, 14, 48)
+    y = x.clone()
+    y[:, 1, :, 3, 5] += 1
+    changed = (net.tokenize_csi(y) != net.tokenize_csi(x)).any(-1).any(0).nonzero().ravel()
+    assert changed.tolist() == [14 * 48 + 3 * 48 + 5]
+    pts, g = torch.from_numpy(_cloud()), torch.from_numpy(_grid(28))
+    a = net.tokenize_geo(pts, grid=net.grid.prepare(g))
+    assert a.shape == (16 + 16, 32)
+    h = g.clone()
+    h[8 * 28 + 15, 4] += 1                          # x cell 8, y cell 15 -> patch (1, 2)
+    b = net.tokenize_geo(pts, grid=net.grid.prepare(h))
+    assert (a != b).any(-1).nonzero().ravel().tolist() == [16 + 1 * 4 + 2]
+    cen = net.grid.prepare(g)[1]
+    np.testing.assert_allclose(cen[6, :2], [150, 50], atol=1e-3)
+    assert net(x, pts, grid=net.grid.prepare(g)).shape == (2, 4, 3, 14, 48)
+    with pytest.raises(ValueError, match="height grid"):
+        net(x, pts)
+
+
+def test_grad_checkpoint_changes_nothing():
+    from rxlab._torch.geo_wm_estimator import GeoWMNet
+    grads = []
+    for ck in (False, True):
+        torch.manual_seed(0)
+        net = GeoWMNet(num_ant=4, **NET, grad_checkpoint=ck)
+        for e in net.head.moe_fus.experts:
+            torch.nn.init.normal_(e[-1].weight)
+        net(torch.ones(1, 4, 4, 14, 48), torch.from_numpy(_cloud())).square().sum().backward()
+        grads.append(net.csi_embed.weight.grad)
+    assert torch.allclose(*grads)
 
 
 # ------------------------------------------------------- estimator and channel
@@ -185,7 +244,7 @@ def test_windows_cover_a_band_that_is_no_multiple(rt_root):
     task = _task(n_size_bwp=22)                     # 264 = 5.5 windows of 48
     assert task.est._starts == [0, 48, 96, 144, 192, 216]
     class Tag(torch.nn.Module):                     # returns its input
-        def forward(self, x, p, g):
+        def forward(self, x, *env):
             return x[:, :, :3]
     cl, _ = task.batch(1, 10.)
     task.est._net = Tag()
@@ -212,6 +271,32 @@ def test_training_step_reduces_loss_and_reaches_geometry(rt_root, request):
     assert terms["nmse"].item() < 0.9 * first
     assert all(p.grad is not None and p.grad.abs().sum() > 0
                for p in task.est._net.geo.parameters())
+
+
+def test_grid_reaches_the_estimator_and_follows_the_site(rt_root):
+    from rxlab._torch.baseline_rx import BaselineReceiver
+    from rxlab.train.geowm import estimation_loss, validate
+    kw = dict(geowm_net=dict(NET, patch=(1, 1), grid_size=28, grid_patch=7))
+    with pytest.raises(FileNotFoundError, match="--grid 28"):
+        _task(**kw)
+    (rt_root / "data" / "geo").mkdir()
+    for i in range(2):
+        np.savez(rt_root / "data" / "geo" / f"s{i}_grid28.npz", grid=_grid(28, i), cloud=_cloud(seed=5 + i))
+    task = _task(**kw)
+    cl, h = task.batch(1, 10.)
+    imgs = []
+    for i in (0, 1, 0):
+        task.use_cloud(i)
+        imgs.append(task.est._env[2][0])
+    np.testing.assert_array_equal(task.est._env[0], _cloud(seed=5))     # not the geo config's
+    assert torch.equal(imgs[0], imgs[2]) and not torch.equal(imgs[0], imgs[1])
+    for e in task.est._net.head.moe_fus.experts:
+        torch.nn.init.normal_(e[-1].weight, std=1e-2)
+    estimation_loss(*task.est.refine(*cl), h, cl[1], 0.01)[0].backward()
+    assert all(p.grad.abs().sum() > 0 for p in task.est._net.grid.parameters())
+    assert {"net", "no_cloud", "wrong_cloud"} <= set(validate(task, [10.], 1, 1)[0])
+    rx = BaselineReceiver(_params(training=False, n_size_bwp_eval=4, **kw))
+    assert torch.equal(rx._est._env[2][0], imgs[0])
 
 
 def test_validation_task_shares_the_net_but_not_the_pilots(rt_root):
