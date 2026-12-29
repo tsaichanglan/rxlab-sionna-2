@@ -187,7 +187,8 @@ def main(argv=None):
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     a.add_argument("scene", help="Sionna RT scene with flat ground (munich, etoile, florence, "
                    "simple_street_canyon_with_cars), or an existing geo config (.yaml) with a "
-                   "site: block, to trace its paths only")
+                   "site: block, to trace its paths only, or a config (.cfg) with bs_array and "
+                   "ue_placement, to place UEs on the streets of all its sites and trace them")
     a.add_argument("--num-sites", type=int, default=1)
     a.add_argument("--start", type=int, default=0, help="index of the first site (file name)")
     a.add_argument("--num-points", type=int, default=4096, help="N_pc")
@@ -197,7 +198,16 @@ def main(argv=None):
     a.add_argument("--frequency", type=float, default=2.14e9)
     a.add_argument("--radius", type=float, default=200.0)
     a.add_argument("--seed", type=int, default=0)
+    a.add_argument("--map-only", action="store_true", help="with a config (.cfg): draw the UE "
+                   "locations of its sites, trace nothing")
+    a.add_argument("--sites", nargs="*", help="with a config: only these site names")
+    a.add_argument("--create-missing", action="store_true", help="with a config: draw a new "
+                   "BS site for every listed geo config that does not exist")
     args = a.parse_args(argv)
+    if args.scene.endswith(".cfg"):
+        from rxlab.data.street import run_config
+        return run_config(args.scene, args.seed, args.map_only, args.sites,
+                          args.create_missing)
     rng = np.random.default_rng(args.seed)
 
     def trace(sc, geo, path):

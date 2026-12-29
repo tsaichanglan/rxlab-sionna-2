@@ -7,6 +7,10 @@ Path loss is removed: each link has unit average power per antenna pair.
 
 ``current_site`` is the index of the site of the last call; ``clouds[i]`` is the
 point cloud of its geo config.
+
+With ``bs_array`` the paths come from the array-independent files of
+:mod:`rxlab.data.street`, the panel is applied here, and the users of a slot are
+always different UEs.
 """
 
 import math
@@ -21,10 +25,15 @@ __all__ = ["RTChannel"]
 
 class RTChannel(Block):
     def __init__(self, geo_paths, resource_grid, num_rx_ant, num_tx_ant, carrier_frequency,
-                 min_speed=0.0, max_speed=0.0, **kwargs):
+                 min_speed=0.0, max_speed=0.0, bs_array=None, **kwargs):
         super().__init__(**kwargs)
         from rxlab.config.geo import load_geo_config
         from rxlab.data.rt import paths_file
+        self._array = None
+        if bs_array is not None:
+            from rxlab._torch.bs_array import BSArray
+            from rxlab.data.street import load_paths
+            self._array = BSArray.from_config(bs_array, num_rx_ant)
         self.geo_paths = [str(p) for p in geo_paths]
         if not self.geo_paths:
             raise ValueError("channel_type 'RT' needs at least one geo config")
@@ -36,6 +45,16 @@ class RTChannel(Block):
                 raise ValueError(f"{gp} was traced at {f / 1e9:g} GHz, the config uses "
                                  f"{carrier_frequency / 1e9:g} GHz")
             self.clouds.append(torch.from_numpy(geo.points))
+            if self._array is not None:
+                d = load_paths(gp, self._array, carrier_frequency, num_tx_ant)
+                a, tau, k, u = (torch.from_numpy(d[n]) for n in ("a", "tau", "k", "d"))
+                pw = torch.cat([self._array.apply(x.to(self.device), y.to(self.device))
+                                .abs().square().sum(-1).mean((1, 2))
+                                for x, y in zip(a.split(500), u.split(500))])
+                a = a / pw.sqrt().cpu()[:, None, None, None]
+                for n, v in (("a", a), ("tau", tau), ("k", k), ("d", u)):
+                    self.register_buffer(f"_{n}{i}", v.to(self.device), persistent=False)
+                continue
             fn = paths_file(gp, num_rx_ant)
             if not fn.exists():
                 raise FileNotFoundError(f"{fn} not found; run `rxlab geo {gp} "
@@ -61,8 +80,13 @@ class RTChannel(Block):
         dev = x.device
         i = self.current_site = int(torch.randint(len(self.geo_paths), ()))
         a, tau, k = (getattr(self, f"_{n}{i}") for n in ("a", "tau", "k"))
-        ue = torch.randint(a.shape[0], (b, t), device=dev)
+        if self._array is None:
+            ue = torch.randint(a.shape[0], (b, t), device=dev)
+        else:                                                # t different UEs per slot
+            ue = torch.rand(b, a.shape[0], device=dev).topk(t).indices
         a, tau, k = a[ue], tau[ue], k[ue]                    # [B,T,A,ntx,P] [B,T,P] [B,T,P,3]
+        if self._array is not None:
+            a = self._array.apply(a, getattr(self, f"_d{i}")[ue])
         lo, hi = self._speed
         v = lo + (hi - lo) * torch.rand(b, t, 1, device=dev)
         phi = 2 * math.pi * torch.rand(b, t, 1, device=dev)

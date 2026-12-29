@@ -319,6 +319,10 @@ class Parameters:
                   "Selecting TDL-B100 instead.")
             self.channel_type = "TDL-B100"
 
+        if getattr(self, "bs_array", None) is not None and self.channel_type != "RT":
+            raise ValueError(f"bs_array is only supported by channel_type 'RT', not "
+                             f"{self.channel_type!r} (which would use one row of antennas)")
+
         rg = self.transmitters[0].resource_grid   # independent of the MCS
         ofdm = dict(add_awgn=True, normalize_channel=self.channel_norm, return_channel=True)
 
@@ -420,7 +424,8 @@ class Parameters:
                                      num_tx_ant=self._pc.num_antenna_ports,
                                      carrier_frequency=self.carrier_frequency,
                                      min_speed=self.min_ut_velocity,
-                                     max_speed=self.max_ut_velocity)
+                                     max_speed=self.max_ut_velocity,
+                                     bs_array=getattr(self, "bs_array", None))
 
         elif self.channel_type == "AWGN":
             self.channel = AWGN()
