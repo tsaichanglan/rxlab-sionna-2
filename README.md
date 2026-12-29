@@ -446,6 +446,15 @@ rxlab eval  experiments/eval_geowm_4x2
 Design, results so far and test procedure:
 [docs/geowm-estimator.md](docs/geowm-estimator.md).
 
+`geowm_4x2_grid.cfg` is a variant with one token per CSI entry and an additional
+518 x 518 height grid of each site, cut into 14 x 14 patches. It uses only the
+geometry in front of the BS array. Generate it first:
+
+```bash
+for f in assets/config/geo/*.yaml; do rxlab geo $f --grid 518; done
+rxlab train geowm_4x2_grid.cfg geowm
+```
+
 Settings are in the `[geometry]` and `[geowm]` sections of the config. During
 training, `logs/train/<label>_geowm/val.csv` lists the NMSE on the validation
 sites for the classical estimate (`base`) and for the network with the right

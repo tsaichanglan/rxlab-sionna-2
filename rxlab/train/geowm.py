@@ -99,6 +99,11 @@ class GeoWMTask:
             num_cdm_groups_without_data=pc.dmrs.num_cdm_groups_without_data)).to(device)
         if net is not None:
             self.est._net = net
+        from rxlab.data.rt import load_grid
+        n = (getattr(sp, "geowm_net", None) or {}).get("grid_size")
+        # (cloud, height grid) per site; without a grid, the cloud of the geo config
+        self.geometry = [load_grid(p, n) for p in sp.geo_config_paths()] if n else \
+            [(c, None) for c in self.clouds]
 
     @property
     def site(self):
@@ -119,7 +124,8 @@ class GeoWMTask:
         if i is None:
             self.est.set_environment(None)
         else:
-            self.est.set_environment(self.clouds[i], key=i)
+            points, grid = self.geometry[i]
+            self.est.set_environment(points, key=i, grid=grid)
 
 
 def _autocast(device):

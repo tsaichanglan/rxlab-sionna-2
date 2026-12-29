@@ -72,6 +72,8 @@ def _geowm_estimator(sp, rg, dmrs):
     """GeoWMChannelEstimator from the ``geowm_*`` and ``geo_config*`` options."""
     from rxlab.config.geo import load_geo_config
 
+    from rxlab.data.rt import load_grid
+
     from .geo_wm_estimator import GeoWMChannelEstimator
     clouds = sp.geo_config_paths()
     if not sp._training_mode and len(clouds) != 1:
@@ -88,12 +90,18 @@ def _geowm_estimator(sp, rg, dmrs):
             rg.pilot_pattern, cov_mat_time=sp.time_cov_mat,
             cov_mat_freq=sp.freq_cov_mat[:n, :n], cov_mat_space=sp.space_cov_mat,
             order="s-f-t")
+    net_kwargs = getattr(sp, "geowm_net", None) or {}
+    n = net_kwargs.get("grid_size")
+    points = grid = None
+    if clouds:
+        points, grid = load_grid(clouds[0], n) if n else (load_geo_config(clouds[0]).points,
+                                                          None)
     return GeoWMChannelEstimator(
         resource_grid=rg, **dmrs, num_rx_ant=sp.num_rx_antennas,
-        points=load_geo_config(clouds[0]).points if clouds else None,
+        points=points, grid=grid,
         csi_input=csi_input, interpolator=interpolator,
         window_prb=getattr(sp, "geowm_window_prb", 4),
-        net_kwargs=getattr(sp, "geowm_net", None))
+        net_kwargs=net_kwargs)
 
 
 def _auto_lmmse_split(n_size_bwp, cov_tones):
