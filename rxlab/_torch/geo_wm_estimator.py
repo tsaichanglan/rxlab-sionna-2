@@ -26,6 +26,13 @@ grid of the site (:func:`rxlab.data.rt.scene_grid`) takes the place of a 518 x
 cloud stays as a second geometry input. ``patch=(2, 4)`` groups the CSI entries
 of pt symbols x pf subcarriers instead, which is cheaper.
 
+Large panels: ``ant_shape=(pol, rows, cols)`` gives the layout of the A antennas
+(polarisation slowest, column fastest). ``beam_domain`` transforms Re/Im to beams
+(orthonormal 2-D DFT over rows and columns) for the network and its correction
+back to antennas. ``ant_patch`` groups neighbouring antennas or beams, e.g.
+``(2, 2, 2)``, into one token, and a group takes the place of an antenna in the
+local attention: A * nt * nf tokens become A / prod(ant_patch) * nt * nf.
+
 Differences from the EMWM: the pilot
 mask and the error variance are extra input channels; the head predicts a
 correction to the classical estimate, zero at initialisation, so an untrained
@@ -259,11 +266,11 @@ class CSIHead(nn.Module):
     """CSI tokens + input CSI -> correction and log error-variance ratio
     (EMWM Eq. (23)); antennas are in the batch dimension."""
 
-    def __init__(self, d_in, patch, channels=32, num_experts=5):
+    def __init__(self, d_in, patch, channels=32, num_experts=5, ants_per_token=1):
         super().__init__()
-        self._patch, self._c = patch, channels
+        self._patch, self._c, self._apt = patch, channels, ants_per_token
         self.norm = nn.LayerNorm(d_in)
-        self.unpatch = nn.Linear(d_in, channels * patch[0] * patch[1])
+        self.unpatch = nn.Linear(d_in, ants_per_token * channels * patch[0] * patch[1])
         self.token_proj = nn.Sequential(_conv(channels, channels), nn.ReLU(),
                                         _conv(channels, channels))
         self.moe_csi = MoE(NUM_CSI_CHANNELS, channels, num_experts)
@@ -272,8 +279,8 @@ class CSIHead(nn.Module):
 
     def forward(self, z, csi, nt, nf):
         pt, pf = self._patch
-        z = self.unpatch(self.norm(z)).reshape(-1, nt, nf, self._c, pt, pf)
-        z = z.permute(0, 3, 1, 4, 2, 5).reshape(-1, self._c, nt * pt, nf * pf)
+        z = self.unpatch(self.norm(z)).reshape(-1, nt, nf, self._apt, self._c, pt, pf)
+        z = z.permute(0, 3, 4, 1, 5, 2, 6).reshape(-1, self._c, nt * pt, nf * pf)
         return self.moe_fus(torch.cat([self.moe_csi(csi), self.moe_tok(self.token_proj(z))], 1))
 
 
@@ -283,9 +290,24 @@ class GeoWMNet(nn.Module):
     def __init__(self, num_ant, num_sym=14, num_sub=48, patch=(1, 1), d_model=384,
                  num_heads=6, num_stages=24, num_geo_tokens=256, geo_group_size=32,
                  head_channels=32, num_experts=5, grid_size=None, grid_patch=14,
-                 grad_checkpoint=False):
+                 grad_checkpoint=False, ant_shape=None, beam_domain=False,
+                 ant_patch=(1, 1, 1)):
         super().__init__()
         pt, pf = patch
+        if ant_shape is None:
+            if beam_domain or tuple(ant_patch) != (1, 1, 1):
+                raise ValueError("beam_domain and ant_patch need ant_shape")
+            ant_shape = (1, 1, num_ant)
+        self.ant_shape = tuple(int(v) for v in ant_shape)
+        self.ant_patch = tuple(int(v) for v in ant_patch)
+        if math.prod(self.ant_shape) != num_ant:
+            raise ValueError(f"ant_shape {self.ant_shape} is not {num_ant} antennas")
+        if any(n % p for n, p in zip(self.ant_shape, self.ant_patch)):
+            raise ValueError(f"ant_shape {self.ant_shape} is not a multiple of ant_patch "
+                             f"{self.ant_patch}")
+        self.beam_domain = bool(beam_domain)
+        apt = math.prod(self.ant_patch)
+        self.num_groups = int(num_ant) // apt
         if num_sym % pt or num_sub % pf:
             raise ValueError(f"grid {num_sym}x{num_sub} is not a multiple of patch {patch}")
         if d_model % num_heads or (d_model // num_heads) % 4:
@@ -294,24 +316,40 @@ class GeoWMNet(nn.Module):
         self.patch = (int(pt), int(pf))
         self.nt, self.nf = num_sym // pt, num_sub // pf
         self.head_dim = d_model // num_heads
-        self.csi_embed = nn.Linear(NUM_CSI_CHANNELS * pt * pf, d_model)
+        self.csi_embed = nn.Linear(NUM_CSI_CHANNELS * apt * pt * pf, d_model)
         self.pos_grid = nn.Parameter(0.02 * torch.randn(1, 1, self.nt * self.nf, d_model))
-        self.pos_ant = nn.Parameter(0.02 * torch.randn(1, self.num_ant, 1, d_model))
+        self.pos_ant = nn.Parameter(0.02 * torch.randn(1, self.num_groups, 1, d_model))
         # CSI, cloud (, grid)
         self.type_embed = nn.Parameter(0.02 * torch.randn(3 if grid_size else 2, d_model))
         self.geo = GeoTokenizer(d_model, num_geo_tokens, geo_group_size)
         self.grid = GridTokenizer(d_model, grid_size, grid_patch) if grid_size else None
         self.backbone = WorldModelBackbone(d_model, num_heads, num_stages, grad_checkpoint)
-        self.head = CSIHead(2 * d_model, self.patch, head_channels, num_experts)
+        self.head = CSIHead(2 * d_model, self.patch, head_channels, num_experts, apt)
         t, f = torch.meshgrid(torch.arange(self.nt), torch.arange(self.nf), indexing="ij")
         self.register_buffer("_pos", torch.stack([t, f], -1).reshape(-1, 2), persistent=False)
+        # antennas in token order: group by group
+        (p, m, n), (pp, pm, pn) = self.ant_shape, self.ant_patch
+        order = torch.arange(num_ant).reshape(p // pp, pp, m // pm, pm, n // pn, pn)
+        order = order.permute(0, 2, 4, 1, 3, 5).reshape(-1)
+        self.register_buffer("_order", order, persistent=False)
+        self.register_buffer("_unorder", order.argsort(), persistent=False)
+
+    def _beams(self, x, inverse=False):
+        """Orthonormal DFT of [B, A, 2 (Re, Im), S, F] over panel rows and columns."""
+        with torch.autocast(x.device.type, enabled=False):
+            x = x.float()
+            z = torch.complex(x[:, :, 0], x[:, :, 1]).unflatten(1, self.ant_shape)
+            z = (torch.fft.ifft2 if inverse else torch.fft.fft2)(z, dim=(2, 3), norm="ortho")
+            z = z.flatten(1, 3)
+            return torch.stack([z.real, z.imag], 2)
 
     def tokenize_csi(self, x):
-        """[B, A, 4, S, F] -> [B, A * nt * nf, d]"""
+        """[B, A, 4, S, F] in token order -> [B, num_groups * nt * nf, d]"""
         b, a, c = x.shape[:3]
         pt, pf = self.patch
-        x = x.reshape(b, a, c, self.nt, pt, self.nf, pf).permute(0, 1, 3, 5, 2, 4, 6)
-        z = self.csi_embed(x.reshape(b, a, self.nt * self.nf, c * pt * pf))
+        g, c = self.num_groups, c * (a // self.num_groups)
+        x = x.reshape(b, g, c, self.nt, pt, self.nf, pf).permute(0, 1, 3, 5, 2, 4, 6)
+        z = self.csi_embed(x.reshape(b, g, self.nt * self.nf, c * pt * pf))
         return (z + self.pos_grid + self.pos_ant + self.type_embed[0]).flatten(1, 2)
 
     def tokenize_geo(self, points, groups=None, grid=None):
@@ -329,17 +367,28 @@ class GeoWMNet(nn.Module):
         """``csi`` [B, A, 4, S, F]; ``points`` [N_pc, 5] or None (no geometry);
         ``grid``: see :meth:`tokenize_geo` -> [B, A, 3, S, F]."""
         b, a = csi.shape[:2]
-        n_csi = self.nt * self.nf
+        n_csi, g = self.nt * self.nf, self.num_groups
+        if self.beam_domain:
+            csi = torch.cat([self._beams(csi[:, :, :2]), csi[:, :, 2:]], 2)
+        csi = csi[:, self._order]
         tok = self.tokenize_csi(csi)
-        pos = self._pos.repeat(a, 1)
+        pos = self._pos.repeat(g, 1)
         if points is not None:
             geo = self.tokenize_geo(points, groups, grid)
             tok = torch.cat([tok, geo[None].expand(b, -1, -1)], 1)          # Eq. (13)
             pos = torch.cat([pos, pos.new_zeros(geo.shape[0], 2)])
-        out = self.backbone(tok, a, n_csi, rope_table(pos, self.head_dim))
-        z = out[:, :a * n_csi].reshape(b * a, n_csi, -1)                    # Eq. (20)
+        out = self.backbone(tok, g, n_csi, rope_table(pos, self.head_dim))
+        z = out[:, :g * n_csi].reshape(b * g, n_csi, -1)                    # Eq. (20)
         y = self.head(z, csi.flatten(0, 1), self.nt, self.nf)
-        return y.reshape(b, a, 3, self.num_sym, self.num_sub)
+        y = y.reshape(b, a, 3, self.num_sym, self.num_sub)[:, self._unorder]
+        if not self.beam_domain:
+            return y
+        # the DFT spreads the error of every beam evenly over the antennas of its
+        # polarisation: an antenna's variance ratio is the mean over those beams
+        v = y[:, :, 2].float().clamp(-10., 10.).exp().unflatten(1, self.ant_shape)
+        v = v.mean((2, 3), keepdim=True).log().expand(-1, -1, *self.ant_shape[1:], -1, -1)
+        return torch.cat([self._beams(y[:, :, :2], inverse=True),
+                          v.flatten(1, 3)[:, :, None]], 2)
 
 
 # ------------------------------------------------------------------- estimator

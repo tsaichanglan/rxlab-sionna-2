@@ -273,6 +273,42 @@ def test_training_step_reduces_loss_and_reaches_geometry(rt_root, request):
                for p in task.est._net.geo.parameters())
 
 
+def test_panel_options_group_beams_and_keep_the_antenna_order():
+    from rxlab._torch.geo_wm_estimator import GeoWMNet
+    torch.manual_seed(0)
+    kw = dict(NET, ant_shape=(2, 4, 8), ant_patch=(2, 2, 2))
+    net = GeoWMNet(num_ant=64, beam_domain=True, **kw)
+    x = torch.randn(2, 64, 4, 14, 48)
+    assert net.tokenize_csi(x[:, net._order]).shape == (2, 8 * 84, 32)
+    out = net(x, torch.from_numpy(_cloud()))
+    assert out.shape == (2, 64, 3, 14, 48) and out.abs().max() < 1e-6
+    # a plane wave ends up in one beam, and the transform is undone
+    c = torch.arange(8).repeat(8) * 2 * np.pi * 3 / 8
+    w = torch.stack([c.cos(), c.sin()], -1)[None, :, :, None, None].expand(1, -1, -1, 14, 48)
+    b = net._beams(w)
+    p = b.square().sum(2)[0, :, 0, 0].reshape(2, 4, 8)
+    assert p[:, 0, 3].sum() == pytest.approx(64, rel=1e-4)
+    torch.testing.assert_close(net._beams(b, inverse=True), w.contiguous(), atol=1e-5, rtol=0)
+    # token group 0: both polarisations, rows 0-1, columns 0-1
+    assert sorted(net._order[:8].tolist()) == [0, 1, 8, 9, 32, 33, 40, 41]
+    assert torch.equal(net._order[net._unorder], torch.arange(64))
+    # without beams: a change in one antenna's CSI reaches the same antenna of the output
+    net = GeoWMNet(num_ant=64, **kw)
+    for e in net.head.moe_fus.experts:
+        torch.nn.init.normal_(e[-1].weight, std=1.)
+    net.head.moe_tok = torch.nn.Identity()
+    net.head.token_proj = torch.nn.Module()
+    net.head.token_proj.forward = torch.zeros_like
+    y = x.clone()
+    y[:, 13] += 1
+    d = (net(y) - net(x)).abs().amax((0, 2, 3, 4))
+    assert d.nonzero().ravel().tolist() == [13]
+    for bad in (dict(ant_shape=(2, 4, 4)), dict(ant_shape=(2, 4, 8), ant_patch=(1, 3, 1)),
+                dict(beam_domain=True)):
+        with pytest.raises(ValueError):
+            GeoWMNet(num_ant=64, **{**NET, **bad})
+
+
 def test_grid_reaches_the_estimator_and_follows_the_site(rt_root):
     from rxlab._torch.baseline_rx import BaselineReceiver
     from rxlab.train.geowm import estimation_loss, validate

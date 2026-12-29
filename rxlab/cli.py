@@ -11,6 +11,8 @@
     rxlab weights convert <config.cfg> <system> [--mcs-idx 1]
     rxlab train   <config.cfg> <nrx|mdx|mdx_ablation|hybrid> [--device cuda] [--iters N]
     rxlab train   <config.cfg> geowm [--device cuda]       # geometry-aware estimator
+    rxlab train   <config.cfg> <ara|chea|cheaxl>            # learned channel estimators
+    rxlab nmse    <config.cfg> --models ara,chea,geowm     # channel NMSE on unseen sites
     rxlab geo     munich --num-sites 10                    # geo configs + ray-traced paths
 
 ``eval`` schedules one worker process per task (receiver × num_tx × MCS
@@ -180,6 +182,10 @@ def main(argv=None):
     if argv[:2] and argv[0] == "train" and "geowm" in argv[1:3]:
         from rxlab.train.geowm import main as geowm_main
         return geowm_main(argv[1:])
+    if argv[:1] == ["nmse"] or (argv[:1] == ["train"]
+                                and {"ara", "chea", "cheaxl"} & set(argv[1:3])):
+        from rxlab.train import chest
+        return (chest.main if argv[0] == "train" else chest.nmse_main)(argv[1:])
     if argv[:1] == ["train"]:
         from rxlab.train.run import main as train_main
         return train_main(argv[1:])

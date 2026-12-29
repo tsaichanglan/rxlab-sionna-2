@@ -132,8 +132,9 @@ class SpatialAttention(nn.Module):
         q = self._q(self._gn_q(x)).reshape(b, h * w, c)
         k = self._k(self._gn_k(context)).reshape(b, h * w, c)
         v = self._v(self._gn_v(context)).reshape(b, h * w, c)
-        attn = torch.softmax(q @ k.transpose(1, 2) / float(np.sqrt(c)), dim=-1)
-        return x + self._proj((attn @ v).reshape(b, h, w, c))
+        # softmax(q k' / sqrt(c)) v, without storing the (h w)^2 matrix where possible
+        o = F.scaled_dot_product_attention(q[:, None], k[:, None], v[:, None])
+        return x + self._proj(o.reshape(b, h, w, c))
 
 
 class ARANetwork(nn.Module):
