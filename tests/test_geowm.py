@@ -1,6 +1,7 @@
 """Geometry-aware estimator, geo configs and the ray-tracing channel (CPU)."""
 
 import ast
+import json
 import os
 
 os.environ.setdefault("CUDA_VISIBLE_DEVICES", "")
@@ -203,6 +204,71 @@ def test_grad_checkpoint_changes_nothing():
         net(torch.ones(1, 4, 4, 14, 48), torch.from_numpy(_cloud())).square().sum().backward()
         grads.append(net.csi_embed.weight.grad)
     assert torch.allclose(*grads)
+
+
+def _mirror_reference(sd, x, pos, h):
+    """Block of HunyuanWorld-Mirror, written out from its published code."""
+    from torch.nn.functional import gelu, layer_norm, linear
+    def ln(n, v):
+        return layer_norm(v, v.shape[-1:], sd[n + ".weight"], sd[n + ".bias"])
+    def lin(n, v):
+        return linear(v, sd[n + ".weight"], sd[n + ".bias"])
+    b, n, d = x.shape
+    q, k, v = lin("attn.qkv", ln("norm1", x)).reshape(b, n, 3, h, -1).permute(2, 0, 3, 1, 4)
+    def rope(u):
+        out = []
+        for axis, w in enumerate(u.chunk(2, -1)):
+            m = w.shape[-1]
+            a = pos[:, axis, None] / 100 ** (torch.arange(0, m, 2) / m)
+            c, s = torch.cat([a, a], -1).cos(), torch.cat([a, a], -1).sin()
+            out.append(w * c + torch.cat([-w[..., m // 2:], w[..., :m // 2]], -1) * s)
+        return torch.cat(out, -1)
+    q, k = rope(ln("attn.q_norm", q)), rope(ln("attn.k_norm", k))
+    o = (q @ k.transpose(-1, -2) / (d // h) ** 0.5).softmax(-1) @ v
+    x = x + sd["ls1.gamma"] * lin("attn.proj", o.transpose(1, 2).reshape(b, n, d))
+    return x + sd["ls2.gamma"] * lin("mlp.fc2", gelu(lin("mlp.fc1", ln("norm2", x))))
+
+
+def test_mirror_backbone_loads_the_checkpoint_and_computes_the_same(tmp_path):
+    from rxlab._torch.geo_wm_estimator import (WorldModelBackbone, load_mirror_backbone,
+                                               rope_table)
+    torch.manual_seed(0)
+    d, h = 32, 2
+    shapes = {"norm1.weight": (d,), "norm1.bias": (d,), "norm2.weight": (d,), "norm2.bias": (d,),
+              "attn.qkv.weight": (3 * d, d), "attn.qkv.bias": (3 * d,), "attn.proj.weight": (d, d),
+              "attn.proj.bias": (d,), "attn.q_norm.weight": (16,), "attn.q_norm.bias": (16,),
+              "attn.k_norm.weight": (16,), "attn.k_norm.bias": (16,), "ls1.gamma": (d,),
+              "ls2.gamma": (d,), "mlp.fc1.weight": (4 * d, d), "mlp.fc1.bias": (4 * d,),
+              "mlp.fc2.weight": (d, 4 * d), "mlp.fc2.bias": (d,)}
+    sd = {f"visual_geometry_transformer.{s}_blocks.{i}.{k}": torch.randn(v)
+          for s in ("frame", "global") for i in range(2) for k, v in shapes.items()}
+    fn = tmp_path / "model.safetensors"
+    head, data = {"__metadata__": {"format": "pt"}}, b""
+    for k, v in dict(sd, **{"depth_head.norm.weight": torch.zeros(3)}).items():
+        raw = v.numpy().tobytes()
+        head[k] = dict(dtype="F32", shape=list(v.shape), data_offsets=[len(data), len(data) + len(raw)])
+        data += raw
+    head = json.dumps(head).encode()
+    head += b" " * (-len(head) % 8)
+    fn.write_bytes(len(head).to_bytes(8, "little") + head + data)
+    bb = WorldModelBackbone(d, h, 2, mirror=True, lora_rank=4)
+    load_mirror_backbone(bb, fn)
+    assert {n.rsplit(".", 1)[1] for n, p in bb.named_parameters() if p.requires_grad} \
+        == {"lora_a", "lora_b"}
+    pos = torch.tensor([[0, 0], [1, 1], [1, 2], [3, 1], [2, 5]])
+    x = torch.randn(2, 5, d)
+    for side, blocks in (("frame", bb.local_blocks), ("global", bb.global_blocks)):
+        for i, blk in enumerate(blocks):
+            pre = f"visual_geometry_transformer.{side}_blocks.{i}."
+            ref = _mirror_reference({k[len(pre):]: v for k, v in sd.items() if k.startswith(pre)},
+                                    x, pos, h)
+            assert torch.allclose(blk(x, rope_table(pos, 16)), ref, rtol=1e-4, atol=1e-4)
+    load_mirror_backbone(bb, fn, shuffle=True)
+    a = bb.local_blocks[1].proj.weight
+    b = sd["visual_geometry_transformer.frame_blocks.1.attn.proj.weight"]
+    assert not torch.equal(a, b) and torch.equal(a.flatten().sort()[0], b.flatten().sort()[0])
+    with pytest.raises(ValueError, match="not in"):
+        load_mirror_backbone(WorldModelBackbone(d, h, 3, mirror=True), fn)
 
 
 # ------------------------------------------------------- estimator and channel

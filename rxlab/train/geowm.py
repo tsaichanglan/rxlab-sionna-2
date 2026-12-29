@@ -37,7 +37,8 @@ __all__ = ["effective_channel", "estimation_loss", "GeoWMTask", "train", "main"]
 DEFAULTS = dict(num_iter=100_000, batch_size=8, learning_rate=2e-4, warmup=1000,
                 weight_decay=0.01, clip_norm=1.0, snr_db=[-5.0, 25.0], geo_dropout=0.1,
                 err_var_weight=0.01, log_every=100, val_every=5000, val_batches=10,
-                val_snr_db=[-5.0, 0.0, 5.0, 10.0, 15.0, 20.0])
+                val_snr_db=[-5.0, 0.0, 5.0, 10.0, 15.0, 20.0],
+                pretrained=None, shuffle_pretrained=False)
 
 
 def effective_channel(h, transmitter):
@@ -201,8 +202,15 @@ def train(config_name, seed=0, device=None, out_dir=None, logdir=None, resume=Fa
         val_task = GeoWMTask(vp, dev, net=task.est._net)
 
     net = task.est._net
-    decay = [p for p in net.parameters() if p.dim() > 1]
-    rest = [p for p in net.parameters() if p.dim() <= 1]
+    if cfg["pretrained"] and not resume:
+        from rxlab._torch.geo_wm_estimator import load_mirror_backbone
+        load_mirror_backbone(net.backbone, Path(cfg["pretrained"]).expanduser(),
+                             shuffle=cfg["shuffle_pretrained"], seed=seed)
+        print(f"geowm: backbone from {cfg['pretrained']}"
+              + (", entries shuffled" if cfg["shuffle_pretrained"] else ""), flush=True)
+    params = [p for p in net.parameters() if p.requires_grad]
+    decay = [p for p in params if p.dim() > 1]
+    rest = [p for p in params if p.dim() <= 1]
     opt = torch.optim.AdamW([{"params": decay, "weight_decay": cfg["weight_decay"]},
                              {"params": rest, "weight_decay": 0.0}],
                             lr=cfg["learning_rate"], betas=(0.9, 0.95))
@@ -225,7 +233,8 @@ def train(config_name, seed=0, device=None, out_dir=None, logdir=None, resume=Fa
         start = int(st["iter"])
     (logdir / "config.json").write_text(json.dumps(dict(cfg, seed=seed, config=config_name),
                                                    indent=1))
-    print(f"geowm: {sum(p.numel() for p in net.parameters()) / 1e6:.1f}M parameters, "
+    print(f"geowm: {sum(p.numel() for p in net.parameters()) / 1e6:.1f}M parameters "
+          f"({sum(p.numel() for p in params) / 1e6:.1f}M trained), "
           f"{len(task.clouds)} training sites, {len(val_task.clouds)} validation sites, "
           f"iterations {start}..{n_iter} on {dev}", flush=True)
     log = open(logdir / "train.csv", "a" if resume else "w", newline="")
@@ -309,6 +318,8 @@ def main(argv=None):
     a.add_argument("--batch-size", type=int, default=None)
     a.add_argument("--val-every", type=int, default=None)
     a.add_argument("--log-every", type=int, default=None)
+    a.add_argument("--shuffle-pretrained", action="store_true", default=None,
+                   help="control: shuffle the entries of the pretrained backbone weights")
     args = vars(a.parse_args(argv))
     args.pop("system")
     train(args.pop("config"), **args)
