@@ -240,7 +240,8 @@ def test_eight_layers_on_double_symbol_dmrs(root):
 
 def test_repository_configs_define_their_layers():
     from rxlab._torch.parameters import Parameters
-    for name, n in (("geowm_64x4.cfg", 4), ("geowm_64t16s.cfg", 4), ("geowm_64t16s_8l.cfg", 8)):
+    for name, n in (("geowm_64x4.cfg", 4), ("geowm_64t16s.cfg", 4), ("geowm_64t16s_8l.cfg", 8),
+                    ("geowm_32x4_n78.cfg", 4)):
         sp = Parameters(name, system="dummy")
         assert len(sp.dmrs_port_sets) == sp.max_num_tx == n
         assert not set(sp.geo_config) & set(sp.geo_config_eval_sites)

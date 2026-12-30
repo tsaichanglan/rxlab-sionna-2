@@ -128,3 +128,13 @@ def test_statistical_channels_reject_the_panel():
     sp.channel_type_eval, sp.system = "UMi", "baseline_lslin_lmmse"
     with pytest.raises(ValueError, match="bs_array"):
         sp.re_init()
+
+
+def test_the_32trx_panel_has_96_elements():
+    from rxlab._torch.bs_array import BSArray
+    from rxlab._torch.parameters import Parameters
+    sp = Parameters("geowm_32x4_n78.cfg", system="dummy")
+    arr = BSArray.from_config(sp.bs_array, sp.num_rx_antennas)
+    assert (arr.num_elements, arr.num_trx, arr.trx_rows, arr.trx_cols) == (96, 32, 2, 8)
+    assert sp.carrier_frequency == 3.5e9
+    assert tuple(sp.geowm_net["ant_shape"]) == (2, arr.trx_rows, arr.trx_cols)
