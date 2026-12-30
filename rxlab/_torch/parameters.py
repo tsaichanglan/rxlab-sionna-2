@@ -276,6 +276,10 @@ class Parameters:
                 (self.system.startswith("baseline_geowm")
                  and getattr(self, "geowm_csi_input", "ls") == "wiener") or \
                 getattr(self, "initial_chest", None) in ("multistage", "multistage_ft"):
+            if getattr(self, "fronthaul", None) is not None:
+                raise ValueError(f"{self.system} uses one spatial covariance for all slots, but "
+                                 "with fronthaul the beams change per slot; see "
+                                 "rxlab.eval.panel_baselines (lmmse_joint)")
             self.load_cov_mats()
 
     def geo_config_paths(self):
@@ -425,7 +429,10 @@ class Parameters:
                                      carrier_frequency=self.carrier_frequency,
                                      min_speed=self.min_ut_velocity,
                                      max_speed=self.max_ut_velocity,
-                                     bs_array=getattr(self, "bs_array", None))
+                                     bs_array=getattr(self, "bs_array", None),
+                                     fronthaul=getattr(self, "fronthaul", None),
+                                     precoder=getattr(getattr(self.transmitters[0], "_precoder",
+                                                              None), "_w", None))
 
         elif self.channel_type == "AWGN":
             self.channel = AWGN()

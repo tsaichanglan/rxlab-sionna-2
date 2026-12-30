@@ -46,12 +46,14 @@ class BSArray:
         self._w = torch.polar(torch.full_like(steer, subarray_rows ** -0.5), steer)
 
     @classmethod
-    def from_config(cls, d, num_rx_antennas):
+    def from_config(cls, d, num_rx_antennas=None):
+        """``num_rx_antennas``: number of TRX to check; None with a ``fronthaul`` option,
+        where the receiver sees fewer streams than TRX."""
         unknown = set(d) - _KEYS
         if unknown:
             raise KeyError(f"unknown bs_array option(s): {sorted(unknown)}")
         arr = cls(**d)
-        if arr.num_trx != num_rx_antennas:
+        if num_rx_antennas is not None and arr.num_trx != num_rx_antennas:
             raise ValueError(f"bs_array has {arr.num_trx} TRX, but num_rx_antennas = "
                              f"{num_rx_antennas}")
         return arr

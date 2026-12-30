@@ -257,7 +257,8 @@ def run_config(config, seed=0, map_only=False, sites=None, create_missing=False)
     from rxlab.data.rt import _load
     sp = Parameters(config)
     cfg, freq = sp.ue_placement, float(sp.carrier_frequency)
-    array = BSArray.from_config(sp.bs_array, sp.num_rx_antennas)
+    array = BSArray.from_config(sp.bs_array, None if getattr(sp, "fronthaul", None)
+                                else sp.num_rx_antennas)
     files = [Path(P.CONFIG_DIR) / g for g in
              dict.fromkeys([*sp.geo_config, *getattr(sp, "geo_config_eval_sites", [])])]
     if sites:
@@ -270,12 +271,17 @@ def run_config(config, seed=0, map_only=False, sites=None, create_missing=False)
         raise SystemExit(f"no geo config for {missing}; --create-missing draws new sites")
     scene, items = None, []
     for f in files:
-        name = f.stem.rsplit("_", 1)[0]
+        geo = load_geo_config(f) if f.exists() else None
+        name = geo.site["scene"] if geo else f.stem.rsplit("_", 1)[0]
+        if geo and abs(geo.site["frequency"] / freq - 1) > 1e-3:
+            raise SystemExit(f"{f} is for {geo.site['frequency'] / 1e9:g} GHz, the config uses "
+                             f"{freq / 1e9:g} GHz")
         if name != scene:
             sc = _load(name, freq)
             m, scene = street_map(sc), name
         # own stream per site: a site does not depend on which others are run
-        rng = np.random.default_rng([seed, *f.stem.encode()])
+        # own stream per site name: the same candidate UEs at every carrier frequency
+        rng = np.random.default_rng([seed, *(geo.name if geo else f.stem).encode()])
         if not f.exists():
             _new_site(sc, m, f, cfg, freq, rng)
         site = load_geo_config(f).site

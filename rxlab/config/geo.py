@@ -25,7 +25,8 @@ from pathlib import Path
 
 import numpy as np
 
-__all__ = ["GEO_COLUMNS", "GeoConfig", "load_geo_config", "save_geo_config"]
+__all__ = ["GEO_COLUMNS", "GeoConfig", "load_geo_config", "save_geo_config",
+           "at_frequency"]
 
 GEO_COLUMNS = ("x", "y", "height", "conductivity", "permittivity")
 
@@ -78,3 +79,26 @@ def save_geo_config(path, geo: GeoConfig):
         f.write("points:\n")
         for r in p:
             f.write("- [" + ", ".join(repr(float(f"{v:.5g}")) for v in r) + "]\n")
+
+
+# ITU-R P.2040 materials of Sionna's scenes: eps -> (c, d) of sigma = c f_GHz^d. Their
+# eps does not depend on the frequency; metal (eps 1) has a fixed sigma.
+_ITU = {7.074: (0.0055, 0.9262), 1.99: (0.0047, 1.0718), 3.91: (0.0238, 0.16),
+        5.24: (0.0462, 0.7822)}
+
+
+def at_frequency(geo: GeoConfig, frequency) -> GeoConfig:
+    """The same site and points with the material conductivities of another carrier."""
+    f0, f1 = geo.site["frequency"] / 1e9, float(frequency) / 1e9
+    p = geo.points.astype(np.float64)
+    done = p[:, 4] == 1.0
+    for eps, (c, d) in _ITU.items():
+        m = np.isclose(p[:, 4], eps, atol=1e-3)
+        if not np.allclose(p[m, 3], c * f0 ** d, rtol=2e-3):
+            raise ValueError(f"{geo.name}: conductivity of eps = {eps} is not ITU-R P.2040 "
+                             f"at {f0:g} GHz")
+        p[m, 3] = c * f1 ** d
+        done |= m
+    if not done.all():
+        raise ValueError(f"{geo.name}: unknown materials, eps = {sorted(set(p[~done, 4]))}")
+    return GeoConfig(geo.name, p.astype(np.float32), dict(geo.site, frequency=float(frequency)))
