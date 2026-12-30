@@ -90,7 +90,8 @@ def estimate(config_name, sites=None, ues_per_site=2000, batch_size=25, seed=1, 
     info = dict(config=config_name, source="ray-traced panel channel, after precoding",
                 sites=[Path(s).stem for s in sites], channels_per_site=n_it * batch_size * t,
                 ue_speed=[float(sp.min_ut_velocity), float(sp.max_ut_velocity)],
-                n_prb=sp.n_size_bwp, bs_array=sp.bs_array, seed=seed, mean_power=power)
+                n_prb=sp.n_size_bwp, bs_array=sp.bs_array,
+                ray_tracing=getattr(sp, "ray_tracing", None), seed=seed, mean_power=power)
     return cov, info
 
 

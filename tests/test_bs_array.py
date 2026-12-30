@@ -100,8 +100,8 @@ def channel(tmp_path, monkeypatch):
              meta=json.dumps(dict(frequency=2.14e9, pattern="tr38901", polarization="cross")))
     rg = ResourceGrid(num_ofdm_symbols=14, fft_size=48, subcarrier_spacing=30e3, num_tx=4)
 
-    def make(**kw):
-        return RTChannel([p], rg, 64, 2, kw.pop("frequency", 2.14e9),
+    def make(ray_tracing=None, **kw):
+        return RTChannel([p], rg, 64, 2, kw.pop("frequency", 2.14e9), ray_tracing=ray_tracing,
                          bs_array=dict(PANEL, **kw))
     return make
 
@@ -120,6 +120,12 @@ def test_channel_has_64_trx_unit_power_and_distinct_users(channel):
 def test_paths_must_match_the_config(channel):
     with pytest.raises(ValueError, match="does not match"):
         channel(polarization="VH")
+    channel(ray_tracing=dict(ue_polarization="V"))              # what older files have
+    for rt in (dict(wall_thickness=30.0), dict(ue_polarization="cross")):
+        with pytest.raises(ValueError, match="does not match"):
+            channel(ray_tracing=rt)
+    with pytest.raises(KeyError):
+        channel(ray_tracing=dict(thickness=30.0))
 
 
 def test_statistical_channels_reject_the_panel():

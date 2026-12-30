@@ -17,6 +17,9 @@ the street area of the sector, at least ``min_spacing`` from any other, and is k
 panel centre, with the element pattern) and the direction of every path at the BS;
 :class:`rxlab._torch.bs_array.BSArray` applies the panel. UE positions go to
 ``<site>_ue.npz``, which only the maps read: the receiver never sees them.
+
+``ray_tracing`` in the config (see :func:`rt_options`) sets the wall thickness and the UE
+antennas. Both are stored in the file, and a config that asks for others cannot load it.
 """
 
 from __future__ import annotations
@@ -28,9 +31,31 @@ import numpy as np
 
 from rxlab.config.geo import load_geo_config, save_geo_config
 
-__all__ = ["street_map", "place_ues", "trace_directions", "load_paths", "run_config"]
+__all__ = ["street_map", "place_ues", "trace_directions", "load_paths", "run_config",
+           "rt_options"]
 
 RES = 0.5       # raster cell of the street map [m]
+
+
+def rt_options(d=None):
+    """The config's ``ray_tracing`` with defaults filled in.
+
+    ``wall_thickness``: metres, for every material of the scene; None keeps the scene's own.
+    Sionna's city scenes have 0.1 m slabs, whose front and back reflections cancel at some
+    angles and frequencies. A thick (lossy) wall reflects at its front only.
+    ``ue_polarization``: "V" (a row of vertical antennas) or "cross" (+-45 degree pairs)."""
+    out = dict(wall_thickness=None, ue_polarization="V")
+    unknown = set(d or {}) - set(out)
+    if unknown:
+        raise KeyError(f"unknown ray_tracing option(s): {sorted(unknown)}")
+    out.update(d or {})
+    if out["ue_polarization"] not in ("V", "cross"):
+        raise ValueError("ue_polarization must be 'V' or 'cross'")
+    if out["wall_thickness"] is not None:
+        out["wall_thickness"] = float(out["wall_thickness"])
+        if not out["wall_thickness"] > 0:
+            raise ValueError("wall_thickness must be positive")
+    return out
 
 
 def _file(geo_path, kind):
@@ -103,7 +128,7 @@ def place_ues(m, site, cfg, rng, num):
 
 def trace_directions(sc, site, xy, num_ue, array, num_tx_ant, height=1.5,
                      min_path_gain_db=-120.0, max_depth=4, max_paths=32, chunk=250,
-                     samples=10_000_000):
+                     samples=10_000_000, ue_polarization="V"):
     """Paths from the locations ``xy`` until ``num_ue`` covered ones are found: ``a``
     [N, 2, ntx, P], ``tau`` [N, P], ``k`` [N, P, 3] direction at the UE (Doppler), ``d``
     [N, P, 3] direction at the BS in the BS frame; plus ``xy`` [N, 2] and ``tried``.
@@ -112,11 +137,14 @@ def trace_directions(sc, site, xy, num_ue, array, num_tx_ant, height=1.5,
     Weaker links are mostly sampling artefacts: they change by many dB, or vanish, with
     the ray tracer's seed, and the channel would scale them up to unit power."""
     import sionna.rt as rt
+    if ue_polarization == "cross" and num_tx_ant % 2:
+        raise ValueError("cross-polarised UEs need an even number of antennas")
     bs, yaw = site["bs_position"], site["yaw"]
     sc.tx_array = rt.PlanarArray(num_rows=1, num_cols=1, pattern=array.pattern,
                                  polarization=array.polarization)
-    sc.rx_array = rt.PlanarArray(num_rows=1, num_cols=num_tx_ant, pattern="iso",
-                                 polarization="V")
+    sc.rx_array = rt.PlanarArray(
+        num_rows=1, num_cols=num_tx_ant // (2 if ue_polarization == "cross" else 1),
+        pattern="iso", polarization=ue_polarization)
     for n in list(sc.transmitters) + list(sc.receivers):
         sc.remove(n)
     sc.add(rt.Transmitter("bs", position=bs, orientation=[yaw, 0., 0.]))
@@ -162,14 +190,16 @@ def trace_directions(sc, site, xy, num_ue, array, num_tx_ant, height=1.5,
     return dict(r, tried=tried)
 
 
-def load_paths(geo_path, array, frequency, num_tx_ant):
+def load_paths(geo_path, array, frequency, num_tx_ant, ray_tracing=None):
     fn = _file(geo_path, "paths")
     if not fn.exists():
         raise FileNotFoundError(f"{fn} not found; run `rxlab geo <config>.cfg`")
     with np.load(fn) as f:
         d = {n: f[n] for n in ("a", "tau", "k", "d")}
         meta = json.loads(str(f["meta"]))
-    want = dict(pattern=array.pattern, polarization=array.polarization)
+    meta["ray_tracing"] = rt_options(meta.get("ray_tracing"))   # older files have none
+    want = dict(pattern=array.pattern, polarization=array.polarization,
+                ray_tracing=rt_options(ray_tracing))
     bad = {n: (meta[n], v) for n, v in want.items() if meta[n] != v}
     if bad or abs(meta["frequency"] / frequency - 1) > 1e-3 or d["a"].shape[2] != num_tx_ant:
         raise ValueError(f"{fn} was traced for {meta} and {d['a'].shape[2]} UE antennas, "
@@ -257,6 +287,7 @@ def run_config(config, seed=0, map_only=False, sites=None, create_missing=False)
     from rxlab.data.rt import _load
     sp = Parameters(config)
     cfg, freq = sp.ue_placement, float(sp.carrier_frequency)
+    opt = rt_options(getattr(sp, "ray_tracing", None))
     array = BSArray.from_config(sp.bs_array, None if getattr(sp, "fronthaul", None)
                                 else sp.num_rx_antennas)
     files = [Path(P.CONFIG_DIR) / g for g in
@@ -278,6 +309,9 @@ def run_config(config, seed=0, map_only=False, sites=None, create_missing=False)
                              f"{freq / 1e9:g} GHz")
         if name != scene:
             sc = _load(name, freq)
+            if opt["wall_thickness"] is not None:
+                for mat in sc.radio_materials.values():
+                    mat.thickness = opt["wall_thickness"]
             m, scene = street_map(sc), name
         # own stream per site: a site does not depend on which others are run
         # own stream per site name: the same candidate UEs at every carrier frequency
@@ -292,10 +326,11 @@ def run_config(config, seed=0, map_only=False, sites=None, create_missing=False)
         else:
             r = trace_directions(sc, site, cand, cfg["num_ue"], array,
                                  sp.num_antenna_ports, cfg["height"],
-                                 cfg["min_path_gain_db"])
+                                 cfg["min_path_gain_db"],
+                                 ue_polarization=opt["ue_polarization"])
             xy, tried = r.pop("xy"), r.pop("tried")
             meta = dict(frequency=freq, pattern=array.pattern, polarization=array.polarization,
-                        ue_placement=cfg, seed=seed)
+                        ue_placement=cfg, ray_tracing=opt, seed=seed)
             out = _file(f, "paths")
             out.parent.mkdir(parents=True, exist_ok=True)
             np.savez(out, meta=json.dumps(meta), **r)

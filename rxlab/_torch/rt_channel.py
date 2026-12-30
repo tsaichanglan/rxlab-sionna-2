@@ -31,7 +31,7 @@ __all__ = ["RTChannel"]
 class RTChannel(Block):
     def __init__(self, geo_paths, resource_grid, num_rx_ant, num_tx_ant, carrier_frequency,
                  min_speed=0.0, max_speed=0.0, bs_array=None, fronthaul=None,
-                 precoder=None, **kwargs):
+                 precoder=None, ray_tracing=None, **kwargs):
         super().__init__(**kwargs)
         from rxlab.config.geo import load_geo_config
         from rxlab.data.rt import paths_file
@@ -40,6 +40,8 @@ class RTChannel(Block):
         self._precoder = precoder           # [T, ntx, L], what the SRS energy is seen through
         if fronthaul is not None and bs_array is None:
             raise ValueError("fronthaul needs bs_array")
+        if ray_tracing is not None and bs_array is None:
+            raise ValueError("ray_tracing needs bs_array")
         if bs_array is not None:
             from rxlab._torch.bs_array import BSArray
             from rxlab.data.street import load_paths
@@ -62,7 +64,7 @@ class RTChannel(Block):
                                  f"{carrier_frequency / 1e9:g} GHz")
             self.clouds.append(torch.from_numpy(geo.points))
             if self._array is not None:
-                d = load_paths(gp, self._array, carrier_frequency, num_tx_ant)
+                d = load_paths(gp, self._array, carrier_frequency, num_tx_ant, ray_tracing)
                 a, tau, k, u = (torch.from_numpy(d[n]) for n in ("a", "tau", "k", "d"))
                 pw = torch.cat([self._array.apply(x.to(self.device), y.to(self.device))
                                 .abs().square().sum(-1).mean((1, 2))

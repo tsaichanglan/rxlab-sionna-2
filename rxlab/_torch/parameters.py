@@ -431,6 +431,7 @@ class Parameters:
                                      max_speed=self.max_ut_velocity,
                                      bs_array=getattr(self, "bs_array", None),
                                      fronthaul=getattr(self, "fronthaul", None),
+                                     ray_tracing=getattr(self, "ray_tracing", None),
                                      precoder=getattr(getattr(self.transmitters[0], "_precoder",
                                                               None), "_w", None))
 
