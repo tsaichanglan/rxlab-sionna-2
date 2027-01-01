@@ -190,6 +190,14 @@ def trace_directions(sc, site, xy, num_ue, array, num_tx_ant, height=1.5,
     return dict(r, tried=tried)
 
 
+def single_antenna(a, name):
+    """One linearly polarised antenna per UE from a traced +-45 degree pair: [N, 2, 2, P] ->
+    [N, 2, 1, P]. Every location gets its own random rotation, the same in every run."""
+    psi = np.random.default_rng([1, *name.encode()]).uniform(0, np.pi, len(a))
+    w = np.stack([np.cos(psi), np.sin(psi)], -1).astype(np.float32)
+    return np.einsum("nptl,nt->npl", a, w)[:, :, None]
+
+
 def load_paths(geo_path, array, frequency, num_tx_ant, ray_tracing=None):
     fn = _file(geo_path, "paths")
     if not fn.exists():
@@ -201,6 +209,9 @@ def load_paths(geo_path, array, frequency, num_tx_ant, ray_tracing=None):
     want = dict(pattern=array.pattern, polarization=array.polarization,
                 ray_tracing=rt_options(ray_tracing))
     bad = {n: (meta[n], v) for n, v in want.items() if meta[n] != v}
+    if num_tx_ant == 1 and d["a"].shape[2] == 2 and \
+            meta["ray_tracing"]["ue_polarization"] == "cross":
+        d["a"] = single_antenna(d["a"], Path(geo_path).stem)
     if bad or abs(meta["frequency"] / frequency - 1) > 1e-3 or d["a"].shape[2] != num_tx_ant:
         raise ValueError(f"{fn} was traced for {meta} and {d['a'].shape[2]} UE antennas, "
                          "which does not match the config")

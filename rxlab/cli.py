@@ -12,6 +12,7 @@
     rxlab train   <config.cfg> <nrx|mdx|mdx_ablation|hybrid> [--device cuda] [--iters N]
     rxlab train   <config.cfg> geowm [--device cuda]       # geometry-aware estimator
     rxlab train   <config.cfg> <ara|chea|cheaxl>            # learned channel estimators
+    rxlab train   <config.cfg> <oampnet|oampep> --mcs-idx N # learned detectors on MultiStage estimates
     rxlab nmse    <config.cfg> --models ara,chea,geowm     # channel NMSE on unseen sites
     rxlab geo     munich --num-sites 10                    # geo configs + ray-traced paths
 
@@ -186,6 +187,9 @@ def main(argv=None):
                                 and {"ara", "chea", "cheaxl"} & set(argv[1:3])):
         from rxlab.train import chest
         return (chest.main if argv[0] == "train" else chest.nmse_main)(argv[1:])
+    if argv[:1] == ["train"] and {"oampnet", "oampep"} & set(argv[1:3]):
+        from rxlab.train.detector import main as detector_main
+        return detector_main(argv[1:])
     if argv[:1] == ["train"]:
         from rxlab.train.run import main as train_main
         return train_main(argv[1:])

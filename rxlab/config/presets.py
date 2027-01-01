@@ -108,7 +108,7 @@ _EST = {
     "chea": {"type": "chea", "size": "base"},
     "cheaxl": {"type": "chea", "size": "xl"},
 }
-_DET = ("lmmse", "kbest", "oampnet", "mmnet")
+_DET = ("lmmse", "kbest", "oampnet", "oampep", "mmnet")
 
 _ALL_REPOS = ("mdx_alan", "deep_echo", "sst_mdx", "sst_nrx", "sst_duidd")
 
@@ -179,6 +179,9 @@ def _baseline_recipe(est, det):
                                     f"{{label}}_{pre}oampnet_weights",
                                     "{label}_oampnet_mcs{mcs}_weights"),),
                                 needs_cov=est == "multistage")
+    if det == "oampep":
+        return LegacyEvalRecipe(False, "graph", "eval", needs_cov=True, weights=(_w(
+            "_receiver._detector.detector", "{label}_ms_oampep_mcs{mcs}_weights"),))
     if det == "mmnet":
         return LegacyEvalRecipe(False, "graph", "eval", warmup=True, weights=(
             _w("_receiver._detector.detector", "{label}_mmnet_mcs{mcs}_weights",
@@ -201,7 +204,8 @@ def _build() -> dict[str, tuple[ReceiverSpec, LegacyEvalRecipe | None]]:
         "baseline_lmmse_kbest", "baseline_lmmse_lmmse", "baseline_lslin_kbest",
         "baseline_lslin_lmmse", "baseline_lslin_mmnet", "baseline_lslin_oampnet",
         "baseline_lsnn_lmmse", "baseline_multistage_kbest",
-        "baseline_multistage_lmmse", "baseline_multistage_oampnet",
+        "baseline_multistage_lmmse", "baseline_multistage_oampep",
+        "baseline_multistage_oampnet",
         "baseline_perf_csi_kbest", "baseline_perf_csi_lmmse",
         "baseline_perf_csi_oampnet", "baseline_tfm_kbest", "baseline_tfm_lmmse",
     ]

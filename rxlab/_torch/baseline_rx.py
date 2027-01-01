@@ -244,7 +244,7 @@ class BaselineReceiver(Block):
         elif system in ('baseline_geowm_lmmse', 'baseline_geowm_kbest'):
             self._est = _geowm_estimator(sp, rg, dmrs)
         elif system in ('baseline_multistage_lmmse', 'baseline_multistage_kbest',
-                        'baseline_multistage_oampnet'):
+                        'baseline_multistage_oampnet', 'baseline_multistage_oampep'):
             from .multistage_estimator import (MultiStageChannelEstimator, centre_freq_cov,
                                                multistage_settings)
             cov_freq = sp.freq_cov_mat
@@ -334,6 +334,11 @@ class BaselineReceiver(Block):
                 demapping_method=sp.demapping_type, constellation_type="qam",
                 num_bits_per_symbol=nbps, diag_load=getattr(sp, "oampnet_diag_load", 1e-6),
                 per_stream=getattr(sp, "oampnet_per_stream", False))
+        elif system == 'baseline_multistage_oampep':
+            from .oamp_ep_detector import OFDMOAMPEPDetector
+            self._detector = OFDMOAMPEPDetector(
+                rg, sp.sm, nbps, num_iter=getattr(sp, "oampep_num_iter", 6),
+                demapping_method=sp.demapping_type)
         elif system == 'baseline_lslin_mmnet':
             from .mmnet_detector import OFDMMMNetDetector
             self._detector = OFDMMMNetDetector(

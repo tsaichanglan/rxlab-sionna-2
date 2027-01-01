@@ -47,7 +47,8 @@ _CFG_NAMESPACE = {"tf": types.SimpleNamespace(float32=torch.float32, float64=tor
 # systems whose receivers need the covariance matrices
 COV_SYSTEMS = ("baseline_lmmse_kbest", "baseline_lmmse_lmmse",
                "baseline_multistage_lmmse", "baseline_multistage_kbest",
-               "baseline_multistage_oampnet", "baseline_dct_lmmse", "baseline_dct_kbest",
+               "baseline_multistage_oampnet", "baseline_multistage_oampep",
+               "baseline_dct_lmmse", "baseline_dct_kbest",
                "baseline_genie_da_lmmse")
 
 
